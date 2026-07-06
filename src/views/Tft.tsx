@@ -1,23 +1,5 @@
 /**
- * TFT Display view (Phase 5c/5d).
- *
- * Three top-level controls:
- *
- * 1. **Preset picker** — 12 entries: 2 diagnostic patterns at the top
- *    (Quadrants, Border) so a contributor verifying a fresh build sees
- *    them first, then 10 decorative test colours / gradients / cycles.
- * 2. **Custom image upload** — pick a PNG / JPEG / GIF from disk; the
- *    backend decodes, resizes (Fill / Contain / Stretch), quantises to
- *    RGB565, and uploads via the same chunked-write path the presets
- *    use. GIFs become multi-frame animations up to the device's
- *    `tftMaxFrames` budget (≈ 30 frames).
- * 3. **Factory Default** — restore the firmware's boot-time animation
- *    (`SET_TFT_BUILT_IN_INDEX(0)`). Useful when an upload looks broken
- *    and you want the panel back to a known state.
- *
- * The TFT upload runs against a different HID interface (0xFF67) than
- * the rest of the app, so an upload-in-flight doesn't contend with
- * Lighting / Keymap / Macros work on the control endpoint.
+ * TFT Display — preset animations, custom image upload, factory reset.
  */
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -44,6 +26,11 @@ function formatDuration(ms: number): string {
   return `${m}m ${Math.round(s - m * 60)}s`;
 }
 
+function basename(path: string): string {
+  const parts = path.split(/[/\\]/);
+  return parts[parts.length - 1] ?? path;
+}
+
 export function Tft() {
   const [presets, setPresets] = useState<TftPresetInfo[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -51,7 +38,6 @@ export function Tft() {
   const [err, setErr] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [fit, setFit] = useState<FitMode>("fill");
-  const [nowPlayingRunning, setNowPlayingRunning] = useState(false);
 
   useEffect(() => {
     invoke<TftPresetInfo[]>("list_tft_presets")
@@ -60,48 +46,7 @@ export function Tft() {
         if (list.length > 0) setSelected(list[0].id);
       })
       .catch((e) => setErr(formatError(e)));
-    invoke<boolean>("now_playing_tft_status")
-      .then(setNowPlayingRunning)
-      .catch(() => {
-        /* not fatal — status defaults to false */
-      });
   }, []);
-
-  // Periodically refresh the Now-Playing running state so a manual stop
-  // from somewhere else (or a task self-exit on capture error) is
-  // reflected in the toggle. 5 s is fast enough for "did my toggle
-  // stick?" without being chatty.
-  useEffect(() => {
-    const id = setInterval(() => {
-      invoke<boolean>("now_playing_tft_status")
-        .then(setNowPlayingRunning)
-        .catch(() => {});
-    }, 5000);
-    return () => clearInterval(id);
-  }, []);
-
-  async function toggleNowPlaying() {
-    setBusy(true);
-    setErr(null);
-    setInfo(null);
-    try {
-      if (nowPlayingRunning) {
-        await invoke("now_playing_tft_stop");
-        setNowPlayingRunning(false);
-        setInfo("Now-Playing on TFT stopped.");
-      } else {
-        await invoke("now_playing_tft_start");
-        setNowPlayingRunning(true);
-        setInfo(
-          "Now-Playing on TFT started. The panel will refresh every 2 s with the current Music.app / Spotify track.",
-        );
-      }
-    } catch (e) {
-      setErr(formatError(e));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function applyPreset() {
     if (!selected) return;
@@ -131,20 +76,11 @@ export function Tft() {
       const path = await openDialog({
         multiple: false,
         directory: false,
-        filters: [
-          {
-            name: "Image",
-            extensions: ["png", "jpg", "jpeg", "gif"],
-          },
-        ],
+        filters: [{ name: "Image", extensions: ["png", "jpg", "jpeg", "gif"] }],
       });
-      if (typeof path !== "string") {
-        // User cancelled.
-        return;
-      }
+      if (typeof path !== "string") return;
       await invoke("apply_tft_image", { path, fit });
-      const name = path.split("/").pop() ?? path;
-      setInfo(`Uploaded ${name} (fit: ${fit}). Watch the TFT.`);
+      setInfo(`Uploaded ${basename(path)} (fit: ${fit}). Watch the TFT.`);
     } catch (e) {
       setErr(formatError(e));
     } finally {
@@ -172,9 +108,7 @@ export function Tft() {
     <>
       <PageHeader
         title="TFT Display"
-        description={
-          "Pick a preset, upload your own still / GIF, or restore the factory animation."
-        }
+        description="Pick a preset, upload your own still or GIF, or restore the factory animation."
         action={
           <div className="flex items-center gap-2">
             <Button variant="ghost" onClick={() => void factoryDefault()} disabled={busy}>
@@ -192,59 +126,14 @@ export function Tft() {
       <ErrorBanner>{err}</ErrorBanner>
 
       <div className="grid gap-6">
-        <Card
-          title={
-            <span className="inline-flex items-center gap-2">
-              <span>Now Playing</span>
-              <Badge tone="neutral">Beta</Badge>
-              {nowPlayingRunning && <Badge tone="good">Streaming</Badge>}
-            </span>
-          }
-        >
+        <Card title={<span className="inline-flex items-center gap-2"><span>Custom image</span><Badge tone="neutral">Beta</Badge></span>}>
           <p className="text-sm text-fg-2">
-            Bind the TFT panel to your current track. Polls Music.app and
-            Spotify desktop every 2 seconds; shows title, artist, album, and
-            source. macOS only. Track changes propagate within ~2 s; the
-            panel says <em>Nothing playing</em> when nothing is.
-          </p>
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <Button
-              variant={nowPlayingRunning ? "ghost" : "primary"}
-              onClick={() => void toggleNowPlaying()}
-              disabled={busy}
-            >
-              {busy
-                ? "Working…"
-                : nowPlayingRunning
-                  ? "Stop Now-Playing"
-                  : "Start Now-Playing on TFT"}
-            </Button>
-            <span className="text-xs text-fg-3">
-              Starts a host-side polling loop; stop to free the panel for a
-              static preset or upload.
-            </span>
-          </div>
-        </Card>
-
-        <Card
-          title={
-            <span className="inline-flex items-center gap-2">
-              <span>Custom image</span>
-              <Badge tone="neutral">Beta</Badge>
-            </span>
-          }
-        >
-          <p className="text-sm text-fg-2">
-            Pick a <code>.png</code>, <code>.jpg</code>, or <code>.gif</code> from disk —
-            it's decoded, resized to 128 × 128, quantised to RGB565, and uploaded.
-            GIFs become multi-frame animations (truncated to ≈ 30 frames; the
-            firmware's per-upload budget).
+            Pick a PNG, JPEG, or GIF — decoded, resized to 128×128, quantised to RGB565, and uploaded.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <Button variant="primary" onClick={() => void uploadImage()} disabled={busy}>
               {busy ? "Working…" : "Choose image…"}
             </Button>
-            <span className="text-xs uppercase tracking-wider text-fg-3">Fit:</span>
             <div className="inline-flex overflow-hidden rounded-md border border-line">
               {(["fill", "contain", "stretch"] as FitMode[]).map((mode) => (
                 <button
@@ -254,9 +143,7 @@ export function Tft() {
                   disabled={busy}
                   className={[
                     "px-3 py-1.5 text-xs font-medium uppercase tracking-wider transition",
-                    fit === mode
-                      ? "bg-accent-500/30 text-fg-0"
-                      : "bg-surface-raised text-fg-2 hover:bg-surface-elevated",
+                    fit === mode ? "bg-accent-500/30 text-fg-0" : "bg-surface-raised text-fg-2 hover:bg-surface-elevated",
                   ].join(" ")}
                 >
                   {mode}
@@ -264,65 +151,36 @@ export function Tft() {
               ))}
             </div>
           </div>
-          <p className="mt-3 text-xs text-fg-3">
-            <strong>Fill</strong> = centre-crop to a square (edge-to-edge,
-            matches the AJAZZ web tool default). <strong>Contain</strong> =
-            letterbox with black bars to preserve the whole image.
-            <strong> Stretch</strong> = scale axes independently (only useful
-            if you've already cropped to a square).
-          </p>
         </Card>
 
-        <Card
-          title={
-            <span className="inline-flex items-center gap-2">
-              <span>Presets</span>
-              <Badge tone="neutral">Beta</Badge>
-            </span>
-          }
-        >
+        <Card title={<span className="inline-flex items-center gap-2"><span>Presets</span><Badge tone="neutral">Beta</Badge></span>}>
           {presets === null ? (
             <p className="text-sm text-fg-3">Loading presets…</p>
           ) : (
-            <>
-              <p className="text-sm text-fg-2">
-                12 generated animations: 2 diagnostic patterns first (Quadrants,
-                Border) for verifying the display renders the full 128 × 128
-                area, then 10 decorative test colours / gradients / cycles.
-                Start with <span className="font-medium text-fg-1">Diagnostic
-                · Quadrants</span> on a fresh build — if all 4 colour quadrants
-                are visible, the protocol stack and dimensions are right.
-              </p>
-              <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                {presets.map((p) => {
-                  const isActive = p.id === selected;
-                  const isDiagnostic = p.id.startsWith("diagnostic-");
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setSelected(p.id)}
-                      className={[
-                        "flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition",
-                        isActive
-                          ? "border-accent-500/60 bg-accent-500/15 text-fg-0"
-                          : isDiagnostic
-                          ? "border-warn/40 bg-warn/5 text-fg-1 hover:border-warn/60"
-                          : "border-line bg-surface-raised text-fg-1 hover:border-line-strong",
-                      ].join(" ")}
-                    >
-                      <span className="flex w-full items-center justify-between">
-                        <span className="font-medium">{p.display_name}</span>
-                        <span className="text-[10px] uppercase tracking-wider text-fg-3">
-                          {p.frame_count} fr · {formatDuration(p.total_ms)}
-                        </span>
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {presets.map((p) => {
+                const isActive = p.id === selected;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setSelected(p.id)}
+                    className={[
+                      "flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition",
+                      isActive ? "border-accent-500/60 bg-accent-500/15 text-fg-0" : "border-line bg-surface-raised text-fg-1 hover:border-line-strong",
+                    ].join(" ")}
+                  >
+                    <span className="flex w-full items-center justify-between">
+                      <span className="font-medium">{p.display_name}</span>
+                      <span className="text-[10px] uppercase tracking-wider text-fg-3">
+                        {p.frame_count} fr · {formatDuration(p.total_ms)}
                       </span>
-                      <span className="mt-1 text-xs text-fg-2">{p.description}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
+                    </span>
+                    <span className="mt-1 text-xs text-fg-2">{p.description}</span>
+                  </button>
+                );
+              })}
+            </div>
           )}
         </Card>
 
@@ -331,17 +189,6 @@ export function Tft() {
             <p className="text-sm text-fg-1">{info}</p>
           </Card>
         )}
-
-        <Card title="Next iteration">
-          <p className="text-sm text-fg-2">
-            Live system-info presets (battery percent, volume, CPU, clock,
-            etc.) need a polling + on-host text-rasterisation pipeline that
-            isn't built yet. Tracked as Phase 5e — see the project HANDOFF
-            for the scope and reasons. The current build ships the upload
-            path so contributors can hand-craft these images in any editor
-            and drop them in via <em>Custom image</em>.
-          </p>
-        </Card>
       </div>
     </>
   );

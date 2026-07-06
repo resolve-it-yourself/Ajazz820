@@ -6,7 +6,6 @@
   "permissions": [
     "core:default",
     "shell:allow-open",
-    "global-shortcut:default",
     "dialog:allow-open"
   ]
 }

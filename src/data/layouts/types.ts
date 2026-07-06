@@ -25,7 +25,7 @@ export interface PhysicalKey {
 }
 
 /** Identifier for a known regional layout. */
-export type LayoutId = "iso-de" | "ansi" | "iso-fr" | "iso-es" | "iso-uk" | "jis";
+export type LayoutId = "iso-de";
 
 /** A complete keyboard-layout descriptor. */
 export interface KeyboardLayout {

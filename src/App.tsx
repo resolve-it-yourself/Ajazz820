@@ -1,14 +1,11 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Automations } from "./views/Automations";
 import { Connect } from "./views/Connect";
 import { Keymap } from "./views/Keymap";
 import { Lighting } from "./views/Lighting";
 import { Macros } from "./views/Macros";
-import { Presets } from "./views/Presets";
 import { System } from "./views/System";
 import { Tft } from "./views/Tft";
-import { ICLOUD_SYNC_ENABLED_KEY } from "./components/SyncCard";
 import {
   Layout,
   Plug,
@@ -17,8 +14,6 @@ import {
   Keyboard,
   Macro,
   Screen,
-  Automation,
-  Preset,
   type NavItem,
 } from "./components/Layout";
 
@@ -28,8 +23,6 @@ type Tab =
   | "system"
   | "keymap"
   | "macros"
-  | "automations"
-  | "presets"
   | "tft";
 
 const ICON_PROPS = { size: 16, strokeWidth: 1.6 } as const;
@@ -40,8 +33,6 @@ const NAV: NavItem<Tab>[] = [
   { id: "system", label: "System", icon: <Settings {...ICON_PROPS} /> },
   { id: "keymap", label: "Keymap & Knob", icon: <Keyboard {...ICON_PROPS} /> },
   { id: "macros", label: "Macros", icon: <Macro {...ICON_PROPS} /> },
-  { id: "automations", label: "Automations", icon: <Automation {...ICON_PROPS} /> },
-  { id: "presets", label: "Presets", icon: <Preset {...ICON_PROPS} /> },
   { id: "tft", label: "TFT Display", icon: <Screen {...ICON_PROPS} /> },
 ];
 
@@ -55,32 +46,9 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("connect");
   const [probe, setProbe] = useState<ProbeReport | null>(null);
 
-  // iCloud auto-pull on app start. Fire-and-forget — if the iCloud
-  // copy of automations.json is newer than the local one, the backend
-  // overwrites the local file before any view requests its contents.
-  // The frontend never sees the in-flight state because all
-  // automation-consuming views fetch on mount, and this effect runs
-  // before any view-specific effect.
-  useEffect(() => {
-    let enabled = false;
-    try {
-      enabled = window.localStorage.getItem(ICLOUD_SYNC_ENABLED_KEY) === "true";
-    } catch {
-      /* private-browsing — ignore */
-    }
-    if (!enabled) return;
-    void invoke("icloud_sync_pull").catch(() => {
-      // Pull failure on startup shouldn't bubble — user sees the
-      // error inline if they open the System → Sync card.
-    });
-  }, []);
-
   useEffect(() => {
     let alive = true;
 
-    // Defer first probe by a frame so React finishes mounting cleanly before
-    // the first IPC call. Without this we have seen WKWebView freezes that
-    // we can't reproduce in Chromium — likely a startup-time ordering issue.
     const start = window.setTimeout(async function tick() {
       if (!alive) return;
       try {
@@ -116,8 +84,6 @@ export default function App() {
       {tab === "system" && <System />}
       {tab === "keymap" && <Keymap />}
       {tab === "macros" && <Macros />}
-      {tab === "automations" && <Automations />}
-      {tab === "presets" && <Presets />}
       {tab === "tft" && <Tft />}
     </Layout>
   );
