@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { PageHeader } from "../components/Layout";
 import { Badge, Button, Card, ErrorBanner, Mono } from "../components/ui";
 import { formatError } from "../errors";
+import { useCapabilities } from "../capabilities";
 
 /* ----------------------------------------------------------------- types -- */
 
@@ -104,6 +105,7 @@ function prettyCode(c: string): string {
 /* ----------------------------------------------------------- component -- */
 
 export function Macros() {
+  const caps = useCapabilities();
   const [remote, setRemote] = useState<Macro[] | null>(null);
   const [draft, setDraft] = useState<Macro[]>([]);
   const [names, setNames] = useState<Record<number, string>>({});
@@ -337,6 +339,15 @@ export function Macros() {
       />
 
       <ErrorBanner>{err}</ErrorBanner>
+
+      {!caps.can_macros && (
+        <div className="mb-6 rounded-lg border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-fg-1">
+          Macro upload isn't available yet while the keyboard is in
+          Win-switch mode — the Windows-native macro wire format is still
+          being reverse-engineered. You can record and edit macros here, but
+          "Save to device" will fail.
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-[280px_1fr]">
         {/* ----- slot list ----- */}

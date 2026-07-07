@@ -181,6 +181,57 @@ packet flag).
 
 ---
 
+## 3b. The Windows-native wire protocol (decoded 2026-07-07, hardware-verified)
+
+**The hardware Mac/Win switch changes the keyboard's USB personality.**
+Everything in § 3 above applies to **Mac mode** only. With the switch on
+Win, the `0xAA` frame protocol is NACK'd by the firmware and the topology
+changes:
+
+| usage page | Mac mode | Win mode |
+|---|---|---|
+| `0xFF68` (iface 2) | control, 64 B in/out | **bulk channel**: 64 B in / **4096 B out** (TFT upload) |
+| `0xFF67` | TFT, 4104 B out | **absent** |
+| `0xFF13` (iface 3) | absent | **control channel**: 64 B unnumbered **feature reports** |
+
+Win mode speaks the prefix-`0x04` transaction protocol of the official
+Windows tool (`DeviceDriver.exe` V1.0.0.5) — full details, packet layouts,
+and foot-guns live in `crates/ak820-protocol/src/win.rs` (module docs) and
+were decoded by spying on the tool's feature-report buffer with
+`examples/feature_spy.rs`. Summary:
+
+- Control frame `[0x04, cmd, arg, 0…, n_packets@8]`; the device echoes it
+  with **byte 3 = status** (0 pending / 1 ACK / 0xFF NACK).
+- Write: `START(0x18)` → selector → N × 64 B raw data → `COMMIT(0x02)`
+  (echo carries a **u16 byte-sum** of the data — checksum verify!) →
+  `FINISH(0xF0)`.
+- Read: same, but the N packets stream *through the feature buffer* (each
+  `get_feature` consumes one) and **must** be terminated `COMMIT` →
+  `FINISH` — a bare `FINISH` wedges the state machine for ~a minute.
+- Commands: `0x13` LED mode (1 pkt; mode `0x14` = per-key/user light) ·
+  `0x20` per-key RGB write (8 pkts of 16 × `[idx,r,g,b]`) · `0xF5` per-key
+  **read** (9 pkts, live rendered colours) · `0x19`+`0x15` keymap (8 pkts =
+  128 slots × 4 B at `(win_key_index−1)×4`, same action codec as Mac, **no
+  START/FINISH bracket**) · `0x17` sleep/settings · `0x28` clock sync ·
+  `0x72` TFT upload (256 B delay-header + RGB565 frames as 4096 B output
+  reports on `0xFF68`, `0xFF`-padded, per-chunk `[0x5A,0x02]` ack) ·
+  `0x11` settings blob (9 pkts, not fully decoded).
+- **Win-mode slot numbering differs from Mac slots** (18-column rows):
+  `win = mac_slot + 2*(mac_slot/16) + 1` for the main matrix; see
+  `win::mac_slot_to_win_index` for nav-cluster/ISO specials (two of which
+  are still unverified guesses).
+- **No reads exist** for device info / battery / keymap / macros — the
+  official tool is write-only and works from local state. Our UI degrades
+  via the `get_capabilities` Tauri command.
+- Still to RE: macro upload format, FN-layer keymap, built-in-screen
+  select (`0x72` arg 3?), knob slots.
+
+The key-index tables come from the official tool's `rgb-keyboard.xml`
+(extract the installer with `innoextract`; download URL in
+`docs/reverse-engineering/README.md` territory — AJAZZ V1.0.0.5, ANSI).
+
+---
+
 ## 4. Repository Layout
 
 ```

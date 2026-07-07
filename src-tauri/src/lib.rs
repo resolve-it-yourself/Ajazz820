@@ -109,17 +109,125 @@ fn list_devices() -> Result<Vec<DeviceInfo>, AppError> {
     Ok(ak820_protocol::enumerate()?)
 }
 
+/// What the active transport can and cannot do. The Windows-native protocol
+/// (hardware switch on "Win") is write-only for most feature families —
+/// the UI hides reads/verifies that don't exist there.
+#[derive(Serialize, Clone, Copy)]
+struct Capabilities {
+    /// True when the keyboard is speaking the Windows-native (Win-switch)
+    /// feature-report protocol.
+    win_native: bool,
+    /// Firmware / battery / profile telemetry reads.
+    can_read_device_info: bool,
+    /// Keymap / game-mode / macro readback (write-then-verify flows).
+    can_read_back: bool,
+    /// FN-layer remapping.
+    can_fn_layer: bool,
+    /// Macro upload.
+    can_macros: bool,
+    /// Selecting the built-in TFT animation (factory default button).
+    can_tft_builtin: bool,
+    /// Onboard clock sync (drives the TFT clock screens).
+    can_clock_sync: bool,
+}
+
+#[tauri::command]
+async fn get_capabilities(state: State<'_, Arc<ConnState>>) -> Result<Capabilities, AppError> {
+    state
+        .with(|slot| {
+            let conn = ensure_open(slot)?;
+            let win = conn.is_win_native();
+            Ok(Capabilities {
+                win_native: win,
+                can_read_device_info: !win,
+                can_read_back: !win,
+                can_fn_layer: !win,
+                can_macros: !win,
+                can_tft_builtin: !win,
+                can_clock_sync: win,
+            })
+        })
+        .await
+}
+
+/// Sync the keyboard's onboard clock to the host's local time. Windows-native
+/// only; drives the firmware's built-in TFT clock screens.
+#[tauri::command]
+async fn sync_clock(state: State<'_, Arc<ConnState>>) -> Result<(), AppError> {
+    // The firmware clock only drives the on-screen display, so it should
+    // show wall-clock local time: read it via GetLocalTime on Windows
+    // (no chrono dependency needed); elsewhere fall back to a UTC breakdown.
+    #[cfg(target_os = "windows")]
+    let (y, mo, d, h, mi, s) = unsafe {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTimeW {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            millis: u16,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(t: *mut SystemTimeW);
+        }
+        let mut t = SystemTimeW::default();
+        GetLocalTime(&mut t);
+        (t.year, t.month as u8, t.day as u8, t.hour as u8, t.minute as u8, t.second as u8)
+    };
+    #[cfg(not(target_os = "windows"))]
+    let (y, mo, d, h, mi, s) = {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let days = secs / 86400;
+        let (mut yy, mut rem) = (1970u16, days);
+        loop {
+            let len = if (yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0 { 366 } else { 365 };
+            if rem < len {
+                break;
+            }
+            rem -= len;
+            yy += 1;
+        }
+        let leap = (yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0;
+        let ml = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let mut mm = 0usize;
+        while rem >= ml[mm] {
+            rem -= ml[mm];
+            mm += 1;
+        }
+        let tod = secs % 86400;
+        (yy, (mm + 1) as u8, (rem + 1) as u8, (tod / 3600) as u8, ((tod % 3600) / 60) as u8, (tod % 60) as u8)
+    };
+
+    state
+        .with(move |slot| {
+            let conn = ensure_open(slot)?;
+            conn.set_clock(y, mo, d, h, mi, s)?;
+            Ok(())
+        })
+        .await
+}
+
 /// Read-only liveness probe. Crucially does NOT touch the cached HID handle
 /// in `ConnState` — enumeration is cheap, and locking the mutex from a polling
 /// loop would block view-level operations (lighting set / system reads).
 #[tauri::command]
 fn probe_device() -> Result<ProbeReport, AppError> {
-    const CONTROL_USAGE_PAGE: u16 = 0xFF68;
+    // 0xFF68 = Mac-mode control channel; 0xFF13 = Win-mode control channel.
+    const CONTROL_USAGE_PAGES: [u16; 2] = [0xFF68, 0xFF13];
     let candidates = ak820_protocol::enumerate()?;
     Ok(
         match candidates
             .iter()
-            .find(|d| d.usage_page == CONTROL_USAGE_PAGE)
+            .find(|d| CONTROL_USAGE_PAGES.contains(&d.usage_page))
         {
             Some(d) => ProbeReport {
                 connected: true,
@@ -546,6 +654,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             list_devices,
+            get_capabilities,
+            sync_clock,
             probe_device,
             close_device,
             list_lighting_modes,

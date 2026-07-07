@@ -17,7 +17,7 @@ description = "Open-source Windows control software for the Epomaker / Ajazz AK8
 rust-version = "1.82"
 
 [workspace.dependencies]
-hidapi = "2.6"
+hidapi = { version = "2.6", default-features = false, features = ["linux-static-hidraw"] }
 thiserror = "2.0"
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }

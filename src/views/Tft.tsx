@@ -7,6 +7,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Badge, Button, Card, ErrorBanner } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { formatError } from "../errors";
+import { useCapabilities } from "../capabilities";
 
 interface TftPresetInfo {
   id: string;
@@ -32,6 +33,7 @@ function basename(path: string): string {
 }
 
 export function Tft() {
+  const caps = useCapabilities();
   const [presets, setPresets] = useState<TftPresetInfo[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -111,9 +113,11 @@ export function Tft() {
         description="Pick a preset, upload your own still or GIF, or restore the factory animation."
         action={
           <div className="flex items-center gap-2">
-            <Button variant="ghost" onClick={() => void factoryDefault()} disabled={busy}>
-              Factory Default
-            </Button>
+            {caps.can_tft_builtin && (
+              <Button variant="ghost" onClick={() => void factoryDefault()} disabled={busy}>
+                Factory Default
+              </Button>
+            )}
             {current && (
               <Button variant="primary" onClick={() => void applyPreset()} disabled={busy || !selected}>
                 {busy ? "Working…" : `Apply · ${current.display_name}`}

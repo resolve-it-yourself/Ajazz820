@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, trace};
 
 use crate::commands::keymap::{Keymap, KEYMAP_BYTES};
-use crate::commands::lighting::{self, LightingConfig};
+use crate::commands::lighting::{self, LightingConfig, Mode};
 use crate::commands::macros::{
     self as macro_cmds, IndexEntry, Macro, MACRO_DATA_ADDR, MACRO_INDEX_BYTES,
 };
@@ -14,6 +14,11 @@ use crate::protocol::{
     build_frame, cmd, HEADER_LEN, MAGIC_INCOMING, PACKET_LEN, PAYLOAD_PER_PACKET, REPORT_ID,
 };
 use crate::{error::*, CONTROL_INTERFACE, PRODUCT_IDS, VENDOR_ID};
+
+#[cfg(target_os = "windows")]
+use crate::win::{self, WinTransport};
+#[cfg(target_os = "windows")]
+use std::sync::Mutex;
 
 /// Default response timeout (ms) for non-streaming GET/SET commands.
 const DEFAULT_TIMEOUT_MS: i32 = 500;
@@ -80,18 +85,10 @@ pub fn probe_interfaces() -> Result<Vec<InterfaceProbe>> {
 }
 
 /// Minimal HID-descriptor walker: returns the largest payload size (in bytes)
-/// of any Output (= 0x91) report defined in the descriptor.
+/// of any report of the given Main-item kind in the descriptor.
 ///
-/// HID descriptors are a stream of variable-length items. Each item starts
-/// with a 1-byte tag that encodes (size, type, tag). We only care about the
-/// **Global** items `Report Size` (0x75) and `Report Count` (0x95), plus the
-/// **Main** item `Output` (0x91). Whenever an `Output` is emitted, the most
-/// recent Report Size × Report Count gives that report's payload bit-width;
-/// we round up to bytes and take the max across all such Output emissions.
-///
-/// Not a full parser — but good enough to identify the "big report"
-/// interface used for TFT uploads on the AK820 Pro.
-fn parse_max_output_report_size(desc: &[u8]) -> Option<usize> {
+/// `main_tag` is `0x80` for Input or `0x90` for Output.
+fn parse_max_report_size(desc: &[u8], main_tag: u8) -> Option<usize> {
     let mut i = 0;
     let mut report_size_bits: u32 = 0;
     let mut report_count: u32 = 0;
@@ -123,12 +120,9 @@ fn parse_max_output_report_size(desc: &[u8]) -> Option<usize> {
             _ => 0,
         };
         match tag {
-            // Global: Report Size (bits per field)
             0x74 => report_size_bits = data,
-            // Global: Report Count (number of fields)
             0x94 => report_count = data,
-            // Main: Output
-            0x90 => {
+            tag if tag == main_tag => {
                 let bits = report_size_bits.saturating_mul(report_count);
                 let bytes = bits.div_ceil(8) as usize;
                 if bytes > max_bytes {
@@ -144,6 +138,10 @@ fn parse_max_output_report_size(desc: &[u8]) -> Option<usize> {
     } else {
         Some(max_bytes)
     }
+}
+
+pub(crate) fn parse_max_output_report_size(desc: &[u8]) -> Option<usize> {
+    parse_max_report_size(desc, 0x90)
 }
 
 pub fn enumerate() -> Result<Vec<DeviceInfo>> {
@@ -171,16 +169,44 @@ pub fn enumerate() -> Result<Vec<DeviceInfo>> {
     Ok(found)
 }
 
+/// Transport backend. macOS (and Mac-switch keyboards on any OS) speak the
+/// online-driver `0xAA` frame protocol over output reports; Win-switch
+/// keyboards on Windows speak the native `0x04`-prefix feature-report
+/// protocol (see `crate::win`).
+enum Backend {
+    Frames {
+        device: HidDevice,
+        /// Total HID output-report buffer size **including** the report-ID byte.
+        io_report_len: usize,
+    },
+    #[cfg(target_os = "windows")]
+    Win(Mutex<WinTransport>),
+}
+
 pub struct Connection {
-    device: HidDevice,
+    backend: Backend,
     info: DeviceInfo,
+}
+
+fn open_device_at(path: &str) -> Result<(HidDevice, usize)> {
+    let api = HidApi::new()?;
+    let device = api.open_path(&std::ffi::CString::new(path).unwrap())?;
+    device.set_blocking_mode(true)?;
+    let mut desc_buf = vec![0u8; 4096];
+    let out_payload = device
+        .get_report_descriptor(&mut desc_buf)
+        .ok()
+        .and_then(|n| parse_max_output_report_size(&desc_buf[..n]));
+    let io_report_len = (out_payload.unwrap_or(PACKET_LEN) + 1).max(PACKET_LEN + 1);
+    Ok((device, io_report_len))
 }
 
 impl Connection {
     /// Open the AK820 control endpoint. Selection precedence:
     ///   1. `AK820_IFACE=N` → first device with `interface_number == N`
     ///   2. `AK820_USAGE_PAGE=0xFFXX` → first device with that usage page
-    ///   3. default: vendor-specific usage page `0xFF67`
+    ///   3. Windows: the Win-mode native channel (`0xFF13`) if present
+    ///   4. the online-driver usage-page preference list (`0xFF68`, …)
     pub fn open_control() -> Result<Self> {
         let candidates = enumerate()?;
 
@@ -190,6 +216,23 @@ impl Connection {
         let by_usage_env = std::env::var("AK820_USAGE_PAGE")
             .ok()
             .and_then(|v| u16::from_str_radix(v.trim_start_matches("0x"), 16).ok());
+
+        // Windows + Win-switch keyboard: the native feature-report protocol.
+        // (If the user forces an interface/usage page via env we honour that
+        // and speak the frame protocol instead — RE/debug escape hatch.)
+        #[cfg(target_os = "windows")]
+        if by_iface_env.is_none() && by_usage_env.is_none() {
+            if let Some(ctrl) = candidates
+                .iter()
+                .find(|d| d.usage_page == win::WIN_CONTROL_USAGE_PAGE)
+            {
+                let transport = WinTransport::open()?;
+                return Ok(Self {
+                    backend: Backend::Win(Mutex::new(transport)),
+                    info: ctrl.clone(),
+                });
+            }
+        }
 
         // The official AJAZZ online driver filters collections by usage page —
         // `q(x)` in the source accepts [0xFF68, 0xFF80, 0xFF60, 0xFF00, 0xFF01, 0xFF1B].
@@ -201,9 +244,9 @@ impl Connection {
         } else if let Some(want) = by_usage_env {
             candidates.iter().find(|d| d.usage_page == want).cloned()
         } else {
-            candidates
+            PREFERRED_USAGE_PAGES
                 .iter()
-                .find(|d| PREFERRED_USAGE_PAGES.contains(&d.usage_page))
+                .find_map(|page| candidates.iter().find(|d| d.usage_page == *page))
                 .or_else(|| candidates.iter().find(|d| d.interface == CONTROL_INTERFACE))
                 .cloned()
         };
@@ -213,17 +256,20 @@ impl Connection {
             interface: CONTROL_INTERFACE,
         })?;
 
-        let api = HidApi::new()?;
-        let device = api.open_path(&std::ffi::CString::new(control.path.clone()).unwrap())?;
-        device.set_blocking_mode(true)?;
+        let (device, io_report_len) = open_device_at(&control.path)?;
         info!(
             path = %control.path,
             interface = control.interface,
             usage_page = format!("0x{:04x}", control.usage_page),
-            "opened control interface"
+            io_report_len,
+            "opened control interface (frame protocol)"
         );
+
         Ok(Self {
-            device,
+            backend: Backend::Frames {
+                device,
+                io_report_len,
+            },
             info: control,
         })
     }
@@ -232,8 +278,40 @@ impl Connection {
         &self.info
     }
 
-    pub fn raw(&self) -> &HidDevice {
-        &self.device
+    /// True when this connection speaks the Windows-native (Win-switch)
+    /// protocol, which has no device-info / keymap / macro **read** support.
+    pub fn is_win_native(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            matches!(self.backend, Backend::Win(_))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn win(&self) -> Result<std::sync::MutexGuard<'_, WinTransport>> {
+        match &self.backend {
+            Backend::Win(t) => Ok(t.lock().expect("win transport lock poisoned")),
+            _ => Err(Error::NotImplemented(
+                "not a Win-native connection — use the frame-protocol path",
+            )),
+        }
+    }
+
+    fn frames_device(&self) -> Result<(&HidDevice, usize)> {
+        match &self.backend {
+            Backend::Frames {
+                device,
+                io_report_len,
+            } => Ok((device, *io_report_len)),
+            #[cfg(target_os = "windows")]
+            Backend::Win(_) => Err(Error::NotImplemented(
+                "frame-protocol op called on a Win-native connection",
+            )),
+        }
     }
 
     pub fn probe(&self) -> Result<ProbeReport> {
@@ -245,22 +323,26 @@ impl Connection {
         })
     }
 
-    /// Send one output report on this interface.
+    /// Send one output report on this interface (frame protocol).
     fn write_output_report(&self, frame: &[u8; PACKET_LEN]) -> Result<()> {
+        let (device, _) = self.frames_device()?;
         let mut buf = [0u8; PACKET_LEN + 1];
         buf[0] = REPORT_ID;
         buf[1..].copy_from_slice(frame);
         trace!(report_id = REPORT_ID, hex = %hex::encode(&buf[1..16]), "TX");
-        self.device.write(&buf)?;
+        device.write(&buf)?;
         Ok(())
     }
 
     /// Read one input report until either it matches `expected_cmd` or the
     /// timeout elapses. Returns the payload (bytes 8…end of one frame).
     fn read_response(&self, expected_cmd: u8, timeout_ms: i32) -> Result<Vec<u8>> {
+        let (device, _) = self.frames_device()?;
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms as u64);
-        let mut buf = [0u8; PACKET_LEN];
+        // On Windows, `read_timeout` wants a buffer of at least the input-
+        // report length **plus** the report-ID byte the OS prepends.
+        let mut buf = [0u8; PACKET_LEN + 1];
         loop {
             let remaining_ms = deadline
                 .saturating_duration_since(std::time::Instant::now())
@@ -272,19 +354,29 @@ impl Connection {
                     expected_cmd,
                 )));
             }
-            let n = self.device.read_timeout(&mut buf, remaining_ms)?;
+            let n = device.read_timeout(&mut buf, remaining_ms)?;
             if n == 0 {
                 continue;
             }
-            if buf[0] != MAGIC_INCOMING {
+            // Unnumbered input reports arrive with a 0x00 report-ID prefix on
+            // Windows; macOS delivers the bare frame.
+            let frame: &[u8] = if buf[0] == MAGIC_INCOMING {
+                &buf[..n]
+            } else if n > 1 && buf[0] == 0x00 {
+                &buf[1..n]
+            } else {
                 trace!(magic = buf[0], "ignoring non-response packet");
                 continue;
-            }
-            if buf[1] != expected_cmd {
-                trace!(cmd = buf[1], "ignoring response for different cmd");
+            };
+            if frame.first() != Some(&MAGIC_INCOMING) {
+                trace!(magic = frame.first().copied().unwrap_or(0), "ignoring non-response packet");
                 continue;
             }
-            return Ok(buf[HEADER_LEN..n.min(PACKET_LEN)].to_vec());
+            if frame.get(1) != Some(&expected_cmd) {
+                trace!(cmd = frame.get(1).copied().unwrap_or(0), "ignoring response for different cmd");
+                continue;
+            }
+            return Ok(frame[HEADER_LEN..frame.len().min(PACKET_LEN)].to_vec());
         }
     }
 
@@ -292,8 +384,6 @@ impl Connection {
     /// return up to `content_size` payload bytes from the first response packet.
     fn get(&self, cmd_byte: u8, content_size: usize) -> Result<Vec<u8>> {
         if content_size > PAYLOAD_PER_PACKET {
-            // Multi-chunk responses are needed for things like custom-LED (512 bytes)
-            // — implement when we reach Phase 4/5. For now we only need single packets.
             return Err(Error::NotImplemented("multi-chunk GET not yet supported"));
         }
         let frame = build_frame(cmd_byte, content_size as u8, 0, &[], true);
@@ -321,23 +411,7 @@ impl Connection {
     /// the responses. Mirrors the official driver's `C()` loop for content sizes
     /// that exceed a single packet's 56-byte payload (e.g. keymap reads at 512 B).
     fn get_many(&self, cmd_byte: u8, content_size: usize) -> Result<Vec<u8>> {
-        let chunk = PAYLOAD_PER_PACKET;
-        let num_chunks = content_size.div_ceil(chunk).max(1);
-        let mut out = Vec::with_capacity(content_size);
-        for i in 0..num_chunks {
-            let addr = (i * chunk) as u16;
-            let remaining = content_size - i * chunk;
-            let this_size = remaining.min(chunk);
-            let is_last = i == num_chunks - 1;
-            let frame = build_frame(cmd_byte, this_size as u8, addr, &[], is_last);
-            trace!(cmd = cmd_byte, chunk = i, addr, this_size, "GET chunk");
-            self.write_output_report(&frame)?;
-            let payload = self.read_response(cmd_byte, DEFAULT_TIMEOUT_MS)?;
-            let take = payload.len().min(this_size);
-            out.extend_from_slice(&payload[..take]);
-        }
-        out.truncate(content_size);
-        Ok(out)
+        self.get_many_at(cmd_byte, 0, content_size)
     }
 
     /// Multi-chunk SET transaction. Slices the payload into ≤56-byte chunks
@@ -349,9 +423,7 @@ impl Connection {
     /// Multi-chunk GET starting at an arbitrary base address.
     ///
     /// Matches the official driver's `C()` semantics: addr per chunk is
-    /// `addr_base + i * PAYLOAD_PER_PACKET`. The `last_packet` flag stays
-    /// `false` for non-final chunks of a GET (the firmware ignores it for
-    /// reads, so this only matters for paired SET writes — see `set_many_at`).
+    /// `addr_base + i * PAYLOAD_PER_PACKET`.
     fn get_many_at(&self, cmd_byte: u8, addr_base: u16, content_size: usize) -> Result<Vec<u8>> {
         let chunk = PAYLOAD_PER_PACKET;
         let num_chunks = content_size.div_ceil(chunk).max(1);
@@ -418,41 +490,75 @@ impl Connection {
     }
 
     /// Read the full 128-slot keymap (one chunked GET_KEY transaction).
+    ///
+    /// Win-native: the protocol has no keymap read — returns the all-default
+    /// map so the UI starts from a clean slate, mirroring how the official
+    /// Windows tool works purely from local state.
     pub fn get_keymap(&self) -> Result<Keymap> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            return Ok(Keymap::decode(&[]));
+        }
         let payload = self.get_many(cmd::GET_KEY, KEYMAP_BYTES)?;
         Ok(Keymap::decode(&payload))
     }
 
     /// Read the FN-layer keymap (same shape as the base layer).
     pub fn get_fn_keymap(&self) -> Result<Keymap> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            return Ok(Keymap::decode(&[]));
+        }
         let payload = self.get_many(cmd::GET_FN_KEY, KEYMAP_BYTES)?;
         Ok(Keymap::decode(&payload))
     }
 
     /// Read the firmware's **factory-default** base keymap — what the user
     /// would get after a full reset, without actually issuing the reset.
-    /// Used by the UI's "Reset to factory" button: stage these slots into
-    /// the draft so the user can review before saving.
     pub fn get_default_keymap(&self) -> Result<Keymap> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            return Ok(Keymap::decode(&[]));
+        }
         let payload = self.get_many(cmd::GET_DEFAULT_KEY_MATRIX, KEYMAP_BYTES)?;
         Ok(Keymap::decode(&payload))
     }
 
     /// Read the firmware's factory-default Fn-layer keymap.
     pub fn get_default_fn_keymap(&self) -> Result<Keymap> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            return Ok(Keymap::decode(&[]));
+        }
         let payload = self.get_many(cmd::GET_DEFAULT_FN_KEY_MATRIX, KEYMAP_BYTES)?;
         Ok(Keymap::decode(&payload))
     }
 
-    /// Write the full 128-slot keymap.
+    /// Write the full keymap (base layer).
     pub fn set_keymap(&self, km: &Keymap) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            let table = win::keymap_table(km);
+            info!(bytes = table.len(), "Win-mode keymap write (cmd 0x19 + 0x15)");
+            return self.win()?.write_keymap(&table);
+        }
         let payload = km.encode();
         info!(bytes = payload.len(), "SET_KEY");
         self.set_many(cmd::SET_KEY, &payload)
     }
 
     /// Write the FN-layer keymap.
+    ///
+    /// Win-native: the FN-layer wire format hasn't been captured yet.
     pub fn set_fn_keymap(&self, km: &Keymap) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            // Writing the base-layer table with a guessed selector could
+            // corrupt the base keymap — refuse until it's captured.
+            return Err(Error::NotImplemented(
+                "FN-layer remapping on the Windows-native protocol is still being reverse-engineered",
+            ));
+        }
         let payload = km.encode();
         info!(bytes = payload.len(), "SET_FN_KEY");
         self.set_many(cmd::SET_FN_KEY, &payload)
@@ -460,7 +566,6 @@ impl Connection {
 
     /// Apply a complete lighting configuration.
     pub fn set_lighting(&self, cfg: &LightingConfig) -> Result<()> {
-        let payload = lighting::led_effect_payload(cfg);
         let (r, g, b) = cfg.rgb();
         info!(
             mode = cfg.mode.name(),
@@ -471,16 +576,27 @@ impl Connection {
             direction = ?cfg.direction,
             "SET_LED_EFFECT"
         );
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            // `Mode::Custom` maps to the Win user-light mode byte 0x14 inside
+            // `led_mode_packet` — the per-key table (cmd 0x20) renders then.
+            let pkt = win::led_mode_packet(cfg);
+            return self.win()?.write_txn(win::CMD_LED_MODE, 0, &pkt);
+        }
+        let _ = Mode::Custom; // keep the import warm on non-windows builds
+        let payload = lighting::led_effect_payload(cfg);
         self.set(cmd::SET_LED_EFFECT, &payload)
     }
 
     /// Read every defined macro from the device.
     ///
-    /// Walks the 400-byte index page, then for each non-empty slot pulls the
-    /// 4-byte header and the per-action stream. Returns an `actions`-free
-    /// macro for every slot that holds zero events on the device — callers
-    /// can filter on `actions.is_empty()` if they want the strict list.
+    /// Win-native: no macro read — returns an empty list (official tool
+    /// behaviour: macros live in local state).
     pub fn get_macros(&self) -> Result<Vec<Macro>> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            return Ok(Vec::new());
+        }
         let index = self.get_many_at(cmd::GET_MACRO, 0, MACRO_INDEX_BYTES)?;
         let entries = macro_cmds::parse_index(&index);
         info!(slots_used = entries.len(), "GET_MACRO index");
@@ -513,16 +629,15 @@ impl Connection {
 
     /// Write a complete macro list to the device.
     ///
-    /// Two-phase transaction: first the 400-byte index (no commit), then the
-    /// concatenated data area at `addr = MACRO_DATA_ADDR` with the
-    /// `last_packet` flag set on its final chunk.
-    ///
-    /// NB. To erase all macros, pass an empty slice — but note that the
-    /// firmware needs at least one committed write for the change to stick;
-    /// the no-data branch matches the AJAZZ driver verbatim and silently
-    /// no-ops if there's nothing to write. For an "erase everything" path
-    /// use `SET_FACTORY_RESET` with `MACRO_RESET = 4` (future work).
+    /// Win-native: the macro-bank wire format (cmd 0x19 + 0x15) is only
+    /// partially decoded — not implemented yet.
     pub fn set_macros(&self, macros: &[Macro]) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            return Err(Error::NotImplemented(
+                "macro upload on the Windows-native protocol is still being reverse-engineered",
+            ));
+        }
         let (index, data) = macro_cmds::encode_macros(macros)?;
         info!(
             slots = macros.iter().filter(|m| !m.actions.is_empty()).count(),
@@ -540,34 +655,37 @@ impl Connection {
         Ok(())
     }
 
-    /// Switch which TFT animation the display plays back. The keyboard has
-    /// several built-in animations plus one user slot. Calling this on the
-    /// control endpoint (cmd 81) before `upload_tft_animation` is what makes
-    /// the upload actually visible — otherwise the device keeps cycling
-    /// through the previous built-in slot while our buffer sits unused.
-    ///
-    /// Valid index range is `0..deviceInfo.builtInCount` (built-ins) plus a
-    /// vendor-specific value for the user slot. Empirically: try `0` first;
-    /// if that selects a built-in animation, retry with values up to ~10
-    /// until one shows your uploaded user frames. The AJAZZ web driver
-    /// stores the active index in `_.value` (per-device runtime state) and
-    /// passes whatever the UI's slot selector returned.
+    /// Switch which TFT animation the display plays back (frame protocol,
+    /// cmd 81). Win-native has no direct equivalent decoded yet.
     pub fn set_tft_built_in_index(&self, index: u8) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            return Err(Error::NotImplemented(
+                "built-in TFT slot selection on the Windows-native protocol is still being reverse-engineered",
+            ));
+        }
         info!(index, "SET_TFT_BUILT_IN_INDEX");
         self.set(cmd::SET_TFT_BUILT_IN_INDEX, &[index])
     }
 
-    /// Open the **TFT upload** interface — a different HID endpoint than the
-    /// one returned by `open_control()`. The TFT path uses 4096-byte payload
-    /// chunks (vs 56-byte chunks elsewhere), so it has its own HID interface
-    /// on the device (`usage_page = 0xFF67` on the AK820 Pro, confirmed by
-    /// inspecting the report descriptor with `probe_interfaces()` — the
-    /// `0xFF67` collection advertises a 4104-byte output report).
+    /// Open the **TFT upload** interface.
     ///
-    /// Selection precedence: `AK820_TFT_USAGE_PAGE` env override, then the
-    /// fixed default `0xFF67`. Callers can hold both `open_control()` and
-    /// `open_tft()` connections concurrently — they're separate HID handles.
+    /// - macOS: a dedicated `0xFF67` collection with 4 KB output reports.
+    /// - Windows (Win-switch): TFT upload runs through the same Win-native
+    ///   transport as everything else (`0x72` transaction + bulk chunks on
+    ///   `0xFF68`), so this just opens a regular control connection.
     pub fn open_tft() -> Result<Self> {
+        #[cfg(target_os = "windows")]
+        {
+            let candidates = enumerate()?;
+            if candidates
+                .iter()
+                .any(|d| d.usage_page == win::WIN_CONTROL_USAGE_PAGE)
+            {
+                return Self::open_control();
+            }
+        }
+
         let candidates = enumerate()?;
         let want_usage_page = std::env::var("AK820_TFT_USAGE_PAGE")
             .ok()
@@ -581,47 +699,51 @@ impl Connection {
                 vid: VENDOR_ID,
                 interface: -1,
             })?;
-        let api = HidApi::new()?;
-        let device = api.open_path(&std::ffi::CString::new(pick.path.clone()).unwrap())?;
-        device.set_blocking_mode(true)?;
+        let (device, io_report_len) = open_device_at(&pick.path)?;
         info!(
             path = %pick.path,
             interface = pick.interface,
             usage_page = format!("0x{:04x}", pick.usage_page),
+            io_report_len,
             "opened TFT upload interface"
         );
-        Ok(Self { device, info: pick })
+        Ok(Self {
+            backend: Backend::Frames {
+                device,
+                io_report_len,
+            },
+            info: pick,
+        })
     }
 
-    /// Upload a TFT animation as a single chunked transaction. Re-uses our
-    /// existing `TftAnimation::encode()` for the 256-B-header + RGB565 stream
-    /// and applies the bespoke 8-B per-chunk header — both decoded from the
-    /// AJAZZ online driver.
+    /// Upload a TFT animation.
     ///
-    /// The chunk payload size is read from the device's HID descriptor (the
-    /// `Items.reportCount` field in the JS source). For the AK820 Pro this
-    /// is 4104 bytes per output report → 4096 bytes of payload after the
-    /// 8-byte custom header.
-    ///
-    /// Must be called on a connection opened via `open_tft()` — the control
-    /// interface's 64-byte report can't carry these chunks.
+    /// - Frame protocol (macOS): chunked `SET_TFT_USER_ANIMATION` (cmd 80)
+    ///   with the bespoke 8-byte chunk header on the 4 KB interface.
+    /// - Win-native: `0x72` transaction with the raw 256-B-header + RGB565
+    ///   stream pushed as 4096-byte output reports on `0xFF68`.
     pub fn upload_tft_animation(&self, anim: &TftAnimation) -> Result<()> {
-        // Sanity-check the interface — if we're on the wrong one the
-        // hidapi write will quietly fail with a frame-too-long error on macOS.
-        if self.info.usage_page == 0xFF68 {
-            return Err(Error::UnexpectedResponse(
-                "upload_tft_animation called on the 0xFF68 control interface; \
-                 use Connection::open_tft() to get the 0xFF67 4 KB-report interface"
-                    .into(),
-            ));
+        let payload = anim.encode()?;
+
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            // arg 0x02 = image/animation upload (0x03 selects built-in screens).
+            return self.win()?.upload_bulk(0x02, &payload);
         }
 
-        let payload = anim.encode()?;
-        const HEADER_LEN: usize = 8;
-        const TFT_REPORT_LEN: usize = 4104;
-        const TFT_PAYLOAD_LEN: usize = TFT_REPORT_LEN - HEADER_LEN; // 4096
+        let (device, io_report_len) = self.frames_device()?;
+        if io_report_len < 1024 {
+            return Err(Error::UnexpectedResponse(format!(
+                "upload_tft_animation needs a ≥1 KB HID report; this interface only has {} B",
+                io_report_len
+            )));
+        }
 
-        let total_chunks = payload.len().div_ceil(TFT_PAYLOAD_LEN).max(1);
+        const TFT_HEADER_LEN: usize = 8;
+        let hid_payload = io_report_len.saturating_sub(1);
+        let tft_payload_len = hid_payload.saturating_sub(TFT_HEADER_LEN);
+
+        let total_chunks = payload.len().div_ceil(tft_payload_len).max(1);
         if total_chunks > u16::MAX as usize {
             return Err(Error::OutOfRange {
                 field: "tft chunk count",
@@ -636,66 +758,129 @@ impl Connection {
             "SET_TFT_USER_ANIMATION upload"
         );
 
-        // Pre-allocated per-chunk buffer: 1 report-id byte + 8 header + 4096 payload.
-        let mut report = vec![0u8; 1 + TFT_REPORT_LEN];
+        // Pre-allocated per-chunk buffer: report-id byte + HID payload.
+        let mut report = vec![0u8; io_report_len];
         for i in 0..total_chunks {
-            let start = i * TFT_PAYLOAD_LEN;
-            let end = (start + TFT_PAYLOAD_LEN).min(payload.len());
+            let start = i * tft_payload_len;
+            let end = (start + tft_payload_len).min(payload.len());
             let header =
                 build_tft_header(cmd::SET_TFT_USER_ANIMATION, i as u16, total_chunks as u16);
 
-            // Reset payload region to zero (header overwrites bytes 1..9).
             for b in &mut report[1..] {
                 *b = 0;
             }
             report[0] = REPORT_ID;
-            report[1..1 + HEADER_LEN].copy_from_slice(&header);
-            let dst = &mut report[1 + HEADER_LEN..1 + HEADER_LEN + (end - start)];
+            report[1..1 + TFT_HEADER_LEN].copy_from_slice(&header);
+            let dst = &mut report[1 + TFT_HEADER_LEN..1 + TFT_HEADER_LEN + (end - start)];
             dst.copy_from_slice(&payload[start..end]);
 
             trace!(chunk = i, total = total_chunks, "TFT TX");
-            self.device.write(&report)?;
+            device.write(&report)?;
         }
         Ok(())
     }
 
     /// Read the 128-LED per-key colour map.
     pub fn get_custom_led(&self) -> Result<CustomLedMap> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            let raw = self.win()?.read_txn(win::CMD_READ_CUSTOM_LED, 0, 9)?;
+            return Ok(win::decode_custom_led(&raw));
+        }
         let payload = self.get_many_at(cmd::GET_CUSTOM_LED_DATA, 0, CUSTOM_LED_BYTES)?;
         Ok(CustomLedMap::decode(&payload))
     }
 
     /// Write the 128-LED per-key colour map. Caller is responsible for
     /// switching the active lighting effect to one that reads from this
-    /// buffer (the standard 20 modes ignore it).
+    /// buffer (the standard 20 modes ignore it). Win-native: the per-key
+    /// write activates the custom surface by itself.
     pub fn set_custom_led(&self, map: &CustomLedMap) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            let table = win::custom_led_table(map);
+            info!(bytes = table.len(), "Win-mode per-key RGB write (cmd 0x20)");
+            return self.win()?.write_txn(win::CMD_CUSTOM_LED, 0, &table);
+        }
         let payload = map.encode();
         info!(bytes = payload.len(), "SET_CUSTOM_LED_DATA");
         self.set_many_at(cmd::SET_CUSTOM_LED_DATA, 0, &payload, true)
     }
 
     /// Read the device-info struct (firmware, battery, profile, …).
+    ///
+    /// Win-native: the protocol exposes **no** device-info read — the
+    /// returned struct carries the USB identity from enumeration and zeroed
+    /// telemetry. `is_win_native()` (surfaced to the UI as a capability
+    /// flag) tells callers to hide those fields.
     pub fn get_device_info(&self) -> Result<DeviceInfoReport> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            let mut synth = DeviceInfoReport::parse(&[]);
+            synth.vid = self.info.vid;
+            synth.pid = self.info.pid;
+            return Ok(synth);
+        }
         let payload = self.get(cmd::GET_DEVICE_INFO, 48)?;
         Ok(DeviceInfoReport::parse(&payload))
     }
 
     /// Read the game-mode struct (sleep timer, key delay, report rate, …).
+    ///
+    /// Win-native: no read — returns defaults (all zeros).
     pub fn get_game_mode(&self) -> Result<GameMode> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            return Ok(GameMode::parse(&[]));
+        }
         let payload = self.get(cmd::GET_GAME_MODE, 56)?;
         Ok(GameMode::parse(&payload))
     }
 
-    /// Write the game-mode struct. Sends all 56 bytes — callers should
-    /// usually `get_game_mode` first, mutate one field, then `set_game_mode`.
+    /// Write the game-mode struct.
+    ///
+    /// Win-native: only the sleep timer is carried (cmd 0x17); the other
+    /// fields have no decoded equivalent on this channel yet.
     pub fn set_game_mode(&self, gm: &GameMode) -> Result<()> {
-        let payload = gm.serialize();
         info!(
             sleep_time = gm.sleep_time,
             game_mode = gm.game_mode,
             "SET_GAME_MODE"
         );
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            let pkt = win::settings_packet(gm.sleep_time);
+            return self.win()?.write_txn(win::CMD_SETTINGS, 1, &pkt);
+        }
+        let payload = gm.serialize();
         self.set(cmd::SET_GAME_MODE, &payload)
+    }
+
+    /// Sync the keyboard's onboard clock (drives the TFT clock screens).
+    ///
+    /// Win-native only for now (cmd 0x28, straight from the official tool's
+    /// startup sequence). The Mac-protocol equivalent (`setTftDateTime` via
+    /// cmd 52) is documented but not yet implemented.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_clock(
+        &self,
+        year: u16,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+        second: u8,
+    ) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        if self.is_win_native() {
+            let pkt = win::time_packet(year, month, day, hour, minute, second);
+            info!(year, month, day, hour, minute, second, "Win-mode clock sync (cmd 0x28)");
+            return self.win()?.write_txn(win::CMD_SET_TIME, 0, &pkt);
+        }
+        let _ = (year, month, day, hour, minute, second);
+        Err(Error::NotImplemented(
+            "clock sync over the frame protocol (cmd 52) is not implemented yet",
+        ))
     }
 }
 

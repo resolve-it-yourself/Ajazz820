@@ -12,6 +12,7 @@ import {
   type ActionGroup,
 } from "../data/action-catalog";
 import { formatError } from "../errors";
+import { useCapabilities } from "../capabilities";
 
 // Mirrors `KeyAction` from `ak820_protocol::commands::keymap`.
 type KeyAction =
@@ -59,6 +60,7 @@ function displayLabel(label: string): string {
 
 export function Keymap() {
   const { layout } = useLayout();
+  const caps = useCapabilities();
   const layoutRows = layout.rows;
   const [layer, setLayer] = useState<Layer>("base");
   const [baseRemote, setBaseRemote] = useState<Keymap | null>(null);
@@ -135,10 +137,17 @@ export function Keymap() {
     setErr(null);
     try {
       await invoke(layer === "base" ? "set_keymap" : "set_fn_keymap", { keymap: draft });
-      // Re-read to confirm the device accepted everything verbatim.
-      const verify = await invoke<Keymap>(layer === "base" ? "get_keymap" : "get_fn_keymap");
-      if (layer === "base") { setBaseRemote(verify); setBaseDraft(verify); }
-      else { setFnRemote(verify); setFnDraft(verify); }
+      if (caps.can_read_back) {
+        // Re-read to confirm the device accepted everything verbatim.
+        const verify = await invoke<Keymap>(layer === "base" ? "get_keymap" : "get_fn_keymap");
+        if (layer === "base") { setBaseRemote(verify); setBaseDraft(verify); }
+        else { setFnRemote(verify); setFnDraft(verify); }
+      } else {
+        // Win-native protocol has no keymap read — the checksum-verified
+        // write is the confirmation. Treat the draft as the new remote.
+        if (layer === "base") setBaseRemote(draft);
+        else setFnRemote(draft);
+      }
     } catch (e) {
       setErr(formatError(e));
     } finally {
@@ -211,7 +220,11 @@ export function Keymap() {
         }
         action={
           <div className="flex items-center gap-2">
-            <LayerSwitch value={layer} onChange={(l) => { setLayer(l); setSelectedSlot(null); }} />
+            <LayerSwitch
+              value={layer}
+              onChange={(l) => { setLayer(l); setSelectedSlot(null); }}
+              fnDisabled={!caps.can_fn_layer}
+            />
             <Button onClick={() => load(layer)} disabled={busy}>
               {busy ? "Reading…" : "Reload"}
             </Button>
@@ -889,21 +902,42 @@ function TFTPlaceholder({ height }: { height: number }) {
 // ---------------------------------------------------------------------------
 // Misc
 
-function LayerSwitch({ value, onChange }: { value: Layer; onChange: (v: Layer) => void }) {
+function LayerSwitch({
+  value,
+  onChange,
+  fnDisabled = false,
+}: {
+  value: Layer;
+  onChange: (v: Layer) => void;
+  fnDisabled?: boolean;
+}) {
   return (
     <div className="inline-flex overflow-hidden rounded-md border border-line bg-surface-base">
-      {(["base", "fn"] as Layer[]).map((l) => (
-        <button
-          key={l}
-          onClick={() => onChange(l)}
-          className={[
-            "px-3 py-1.5 text-xs font-medium transition-colors",
-            value === l ? "bg-surface-raised text-fg-0" : "text-fg-2 hover:text-fg-0",
-          ].join(" ")}
-        >
-          {l === "base" ? "Base" : "Fn layer"}
-        </button>
-      ))}
+      {(["base", "fn"] as Layer[]).map((l) => {
+        const disabled = l === "fn" && fnDisabled;
+        return (
+          <button
+            key={l}
+            onClick={() => !disabled && onChange(l)}
+            disabled={disabled}
+            title={
+              disabled
+                ? "FN-layer remapping isn't available while the keyboard is in Win-switch mode (wire format still being reverse-engineered)."
+                : undefined
+            }
+            className={[
+              "px-3 py-1.5 text-xs font-medium transition-colors",
+              disabled
+                ? "cursor-not-allowed text-fg-3 opacity-50"
+                : value === l
+                  ? "bg-surface-raised text-fg-0"
+                  : "text-fg-2 hover:text-fg-0",
+            ].join(" ")}
+          >
+            {l === "base" ? "Base" : "Fn layer"}
+          </button>
+        );
+      })}
     </div>
   );
 }

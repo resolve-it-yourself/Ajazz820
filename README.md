@@ -2,15 +2,15 @@
 
 # AK820 Pro Modder
 
-**Open-source, macOS-first control software for the Epomaker / Ajazz AK820 Pro mechanical keyboard.**
+**Open-source, Windows-native control software for the Epomaker / Ajazz AK820 Pro mechanical keyboard.**
 
-A clean replacement for the Windows-only AJAZZ tool — native, transparent, scriptable.
+A clean replacement for the official AJAZZ tool — transparent, scriptable, and MIT-licensed.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Status: Beta](https://img.shields.io/badge/status-beta-orange.svg)](#status)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-24C8DB)](https://tauri.app)
 [![Rust](https://img.shields.io/badge/rust-1.82%2B-orange)](https://www.rust-lang.org)
-[![Made for macOS](https://img.shields.io/badge/macOS-11%2B-black)](#install)
+[![Windows](https://img.shields.io/badge/Windows-10%2B-blue)](#install)
 
 </div>
 
@@ -18,38 +18,40 @@ A clean replacement for the Windows-only AJAZZ tool — native, transparent, scr
 
 ## Why
 
-The official Epomaker / Ajazz driver is Windows-only and limited. macOS users get nothing — no lighting tweaks, no key remapping, no macros, no TFT customisation. This project changes that, by reverse-engineering the wire protocol against the official online driver and re-implementing the full feature surface in a clean, native, scriptable stack.
+The official Epomaker / Ajazz driver is closed-source, bloated, and hard to script. This project reverse-engineers the wire protocol against the official online driver and re-implements the core feature surface in a clean, native, open stack.
 
 | | Official AJAZZ tool | **AK820 Pro Modder** |
 |---|---|---|
-| macOS support | ❌ Windows only | ✅ Native, signed-build target |
+| Open source | ❌ | ✅ MIT |
 | CLI / scripting | ❌ | ✅ `ak820` headless binary |
 | Transparent protocol | ❌ closed | ✅ [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — every byte documented |
 | 20 lighting modes | ✅ | ✅ |
 | Per-key RGB | ✅ | ✅ click-to-paint surface |
 | Keymap remap | ✅ | ✅ base + Fn layer + factory-default reset |
 | Macro recorder | ✅ | ✅ live capture in the app |
-| TFT image upload | ✅ | 🚧 wire-format decoded, visibility verification in progress |
-| **AppleScript / Shortcuts library** | ❌ | ✅ host-side runner with 15 starter examples |
-| **Keyboard-triggered automations** | ❌ | ✅ bind AppleScripts to physical keys via F13–F24 markers |
-| **Now-Playing reader (Music + Spotify)** | ❌ | ✅ live in the System view |
-| **Cross-cutting presets** | ❌ | ✅ 10 curated profiles (Gaming / Dev / Office / Creative / Lifestyle) |
-| Audio-reactive lighting | ❌ | 🧪 alpha — pipeline works, real-music smoothness still WIP |
-| Now-playing on TFT | ❌ | 🛣 planned (gated on TFT activation RE) |
-| Profile sync across machines | ❌ | 🧪 beta (iCloud Drive · automations library, more files coming) |
-| Open source | ❌ | ✅ MIT |
+| TFT image upload | ✅ | ✅ presets, custom PNG/JPEG/GIF, factory reset |
+| Knob remapping | ✅ | ✅ dedicated control in the Keymap view |
+| Cross-platform builds | ❌ Windows only | 🛣 macOS + Linux on the roadmap |
 
 ## Status
 
-**Version 0.7.0-beta.** Lighting (incl. per-key paint surface), keymap (with factory-default reset), macros, system info, and the host-side automations engine — including a curated 15-entry starter library and one-click cross-cutting presets — are all hardware-verified on the AK820 Pro running firmware 1.07 (**ISO-DE** German QWERTZ layout). 0.7 adds three new top-level capabilities: **audio-reactive lighting** (🧪 alpha, behind a two-stage opt-in), **iCloud-Drive profile sync** for the automations library (🧪 beta), and **four additional physical layouts** — ANSI, ISO-UK, ISO-ES, ISO-FR — driven by a sidebar picker (🧪 beta · unverified without hardware). TFT upload is protocol-complete and ships a CLI smoke test; the in-app TFT UI is gated on one final reverse-engineering step. See the [Roadmap](#roadmap) section for details.
+**Version 0.7.0-beta.** Lighting (including per-key paint), keymap (with factory-default reset and knob control), macros, system settings, and TFT display management are implemented and exercised on the AK820 Pro running firmware 1.07 (**ISO-DE** German QWERTZ layout). CI builds unsigned **MSI** and **NSIS** Windows installers on every push to `main`. See the [Roadmap](#roadmap) for what's next.
 
-> ⚠️ **Layout scope.** `v0.6.0-beta` is built **only** for the AK820 Pro **ISO-DE** variant. The wire protocol itself is layout-agnostic, so the lighting / system / per-key-RGB / TFT paths work on every AK820 Pro variant — but the on-screen keyboard surface in the Keymap view will mislabel keys on ANSI, ISO-FR, ISO-ES, ISO-UK, or JIS hardware. **Multi-layout support is a planned roadmap item** ([see below](#roadmap)) — once available, layouts will be cleanly separated under `src/data/layouts/`, never mixed.
+> ⚠️ **Layout scope.** This build targets the AK820 Pro **ISO-DE** variant only. The wire protocol is layout-agnostic — lighting, system, per-key RGB, and TFT paths work on every AK820 Pro variant — but the on-screen keyboard surface in the Keymap view will mislabel keys on ANSI, ISO-FR, ISO-ES, ISO-UK, or JIS hardware.
 
 > ⚠️ Beta software. Read-only paths are safe; write paths have been used extensively on a single physical device without bricking, but there are no warranties. The keyboard's hidden bootloader (under the spacebar, see hardware notes) is your rescue path if anything ever goes sideways.
 
 ## Quick start
 
-### Install (macOS, build from source for now)
+### Install (Windows)
+
+**From CI artefacts** (unsigned, for testing):
+
+1. Open the latest [CI workflow run](https://github.com/wsclx/ak820pro-modder/actions) on `main`.
+2. Download the `ak820pro-modder-windows-<sha>` artefact.
+3. Run the `.msi` installer or the NSIS `*-setup.exe`.
+
+**Build from source:**
 
 ```bash
 # Prerequisites: Rust 1.82+, Node.js 20+, pnpm
@@ -57,12 +59,21 @@ git clone https://github.com/wsclx/ak820pro-modder.git
 cd ak820pro-modder
 pnpm install
 pnpm tauri:build
-open src-tauri/target/release/bundle/dmg/*.dmg
 ```
 
-Drag **AK820 Pro Modder.app** into Applications and launch.
+Installers land in `target/release/bundle/msi/` and `target/release/bundle/nsis/`.
 
-Signed `.dmg` releases will land on the [Releases](https://github.com/wsclx/ak820pro-modder/releases) page once the codesigning pipeline is wired up.
+Signed releases will land on the [Releases](https://github.com/wsclx/ak820pro-modder/releases) page once the codesigning pipeline is wired up.
+
+### macOS / Linux
+
+The Rust protocol stack and Tauri shell compile on macOS and Linux, but **Windows is the only supported and CI-tested platform today**. To experiment on macOS:
+
+```bash
+pnpm install
+pnpm tauri:build
+open src-tauri/target/release/bundle/macos/*.app   # or the .dmg if produced
+```
 
 ### CLI usage
 
@@ -75,12 +86,17 @@ cargo build -p ak820-cli --release
 ./target/release/ak820 rgb fill --color 00FF80   # per-key static colour
 ./target/release/ak820 rgb rainbow               # 128-LED rainbow gradient
 ./target/release/ak820 macros list           # dump every stored macro
+./target/release/ak820 tft solid --color FF0000  # solid-colour TFT frame
 ./target/release/ak820 hid-descriptors       # debug: report sizes per interface
 ```
 
 Full CLI help is `ak820 --help`.
 
 ## Features
+
+### Connectivity
+- Live HID enumeration with usage-page highlighting — shows which interface accepts control commands (`0xFF68`)
+- Background probe every 4 s with one-click force-reconnect after unplug/replug
 
 ### Lighting
 - All 20 effect modes from the official driver (static, breathing, spectrum, ripples, flowing, …)
@@ -93,11 +109,12 @@ Full CLI help is `ak820 --help`.
 ### Keymap & layers
 - Visual ISO-DE keyboard surface, resizable via window drag (CSS `transform: scale()` for pixel-perfect re-render)
 - Click any key → pick a new action → save writes both base + Fn layers atomically
+- **Knob control** — remap the rotary encoder independently of the key matrix
 - 128 slots, every keystroke type covered: HID keyboard, consumer (media), mouse, layer toggle, macro trigger, raw-passthrough for unknown classes
-- Heads-up warning when remapping F-row keys in macOS-mode (the firmware preempts those with media keys on the physical Mac/Win switch)
+- Factory-default reset for both base and Fn layers
 
 ### Macros
-- Record macros directly in the app — every browser `keydown` / `keyup` becomes a wire event with millisecond delays
+- Record macros directly in the app — every `keydown` / `keyup` becomes a wire event with millisecond delays
 - Up to 100 slots × 320 bytes (~79 actions per macro)
 - Two-phase atomic commit so a partial write can't leave the keyboard in a weird state
 - Assignable to any key from the **Macros** action group in the keymap picker
@@ -106,7 +123,6 @@ Full CLI help is `ak820 --help`.
 - Firmware version + battery level + charge state + active profile slot
 - Sleep-timer presets (never / 1m / 5m / 10m / 15m / 30m)
 - Live device info read-back after every write to confirm the keyboard actually accepted what we sent
-- **Now-Playing card** (macOS): live read of Music.app + Spotify desktop, refreshed every 2 s. Foundation for streaming the track to the TFT display once the activation sequence is unblocked.
 
 ### Per-key RGB
 - Click-to-paint surface that mirrors the ISO-DE keyboard layout
@@ -114,32 +130,17 @@ Full CLI help is `ak820 --help`.
 - Auto-apply with 120 ms debounce so painting feels real-time on the hardware
 - Hidden under the Lighting view's `custom` effect mode (`SET_LED_EFFECT` with mode byte `0x80`)
 
-### Automations
-- Host-side library of AppleScripts, macOS Shortcuts, and shell commands
-- **15 curated starter examples** out of the box across six categories (System, Files, Clipboard, Media, Web, Dev) — no sudo, no external deps, all safe
-- Per-entry editor with type-aware payload (textarea for AppleScript / shell, picker for installed Shortcuts)
-- Inline run + stdout/stderr/exit-code panel
-- Persisted to `~/Library/Application Support/io.github.wsclx.ak820pro-modder/automations.json`
-- **Bind any automation to a physical key** in the Keymap view: pick from the `Automations` action group → backend auto-assigns an F13–F24 marker → registers a global hotkey via Carbon `RegisterEventHotKey` → key press fires the script (up to 12 simultaneous bindings, no Accessibility permission needed)
-
-### Presets
-- Cross-cutting profiles bundling lighting + sparse keymap overrides + automation seeds
-- **10 starter presets** across 5 categories: Gaming (FPS · MMO), Dev (Linux Terminal · Vibe Coder · White Hat), Office (MS365), Creative (Music Production · Writing Focus), Lifestyle (Streaming · Travel battery saver)
-- **Additive apply** — patches your current state, doesn't wipe anything. The user opts into each component (lighting / base keymap / Fn keymap / automations) per preset.
-- Inline post-apply report showing exactly what changed
+### TFT Display
+- Dedicated tab with built-in preset animations (clock, weather, system stats, …)
+- Custom image upload — PNG, JPEG, or GIF with fill / contain / stretch fit modes
+- Factory-default restore to the firmware's stock animation
+- CLI smoke tests (`ak820 tft solid`, `ak820 tft cycle`, `ak820 tft select-index`) for headless verification
 
 ### Theming
 - Dark + Light themes, both with foreground contrast above WCAG AA on every text-on-surface combination (primaries hit AAA)
 - System-pref aware on first launch (`prefers-color-scheme`)
 - Manual toggle in the sidebar footer · persisted to `localStorage`
-- Driven by CSS custom properties under `data-theme="dark|light"` on `<html>`, so adding a new theme later (e.g. a high-contrast variant) is one CSS block
-
-### Audio-reactive lighting (Alpha — opt-in)
-- macOS-only · macOS 13+ · uses Apple's [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit) for the system-audio tap (Screen-Recording permission required, same TCC bucket as the screen-capture API even for audio-only streams)
-- Pure-Rust FFT pipeline (`realfft` crate) in `crates/ak820-audio-reactive/` — splits the spectrum into bass / mids / highs bands, applies a Hann window + dB scaling + asymmetric EMA smoothing
-- Spectrum preset maps each band to a vertical zone on the keyboard: cols 0-4 red (bass), cols 5-10 green (mids), cols 11-15 blue (highs); gamma + brightness floor so the keyboard's structure stays visible even between beats
-- **Known limitations (why this is alpha)**: the wire-level cadence of `SET_CUSTOM_LED_DATA` (10 chunked HID reports per frame) makes the firmware's per-key RGB pipeline visibly stutter on busy music. Frame deduplication helps but doesn't fully eliminate the flicker. Improving this needs a protocol-layer change (skip the per-chunk ACK in `set_many_at` for write-only payloads).
-- **Two-stage UI gate**: Lighting view has a "Locked / Unlocked" toggle for the experimental opt-in, then a "Streaming Off / On" toggle for the actual capture. The unlock persists across launches via `localStorage` so contributors don't re-click it, but the casual user can't trip the feature accidentally.
+- Driven by CSS custom properties under `data-theme="dark|light"` on `<html>`
 
 ### Coming next
 See the [Roadmap](#roadmap) section and the [`docs/HANDOFF.md`](docs/HANDOFF.md) file for the engineering trail.
@@ -150,11 +151,11 @@ See the [Roadmap](#roadmap) section and the [`docs/HANDOFF.md`](docs/HANDOFF.md)
 ak820pro-modder/
 ├── crates/
 │   ├── ak820-protocol/      Pure-Rust library — HID framing, command encoders/decoders
-│   │   └── src/commands/    One module per feature family (lighting, keymap, macros, …)
+│   │   └── src/commands/    One module per feature family (lighting, keymap, macros, tft, …)
 │   └── ak820-cli/           `ak820` headless binary (scripting + RE / smoke tests)
 ├── src-tauri/               Tauri 2 shell — async commands marshal between UI and protocol crate
 ├── src/                     React 19 + TypeScript + Tailwind 3 frontend
-│   ├── views/               One file per top-level tab (Connect, Lighting, Keymap, Macros, …)
+│   ├── views/               One file per top-level tab (Connect, Lighting, Keymap, Macros, TFT, System)
 │   ├── components/          Shared UI primitives (Card, Button, Slider, …)
 │   └── data/                Static layout descriptors + curated action catalogues
 ├── docs/
@@ -177,7 +178,7 @@ ak820pro-modder/
 | Display | NFP085B-10AF, 0.85″ 128 × 128 | GC9107 controller, SPI |
 | Bootloader | Hidden pins under spacebar | ISP-mode VID/PID `0x0C45 / 0x7140` |
 | Operating VID/PID | `0x0C45 / 0x8009` (wired + 2.4 GHz) | `0xFEFE` for BT, control on HID interface 2 (`usage_page 0xFF68`) |
-| **Tested layout** | **ISO-DE** (German QWERTZ) | The wire protocol is layout-agnostic; only the rendered keyboard surface in the Keymap view is layout-specific. ANSI / ISO-FR / ISO-ES / ISO-UK / JIS variants exist for the AK820 Pro and are on the multi-layout roadmap. |
+| **Tested layout** | **ISO-DE** (German QWERTZ) | The wire protocol is layout-agnostic; only the rendered keyboard surface in the Keymap view is layout-specific. |
 
 Credit to the [fpb/ajazz-ak820-pro](https://github.com/fpb/ajazz-ak820-pro) hardware-doc project for the early MCU / wireless / flash identification — see [Acknowledgements](#acknowledgements).
 
@@ -188,27 +189,22 @@ Credit to the [fpb/ajazz-ak820-pro](https://github.com/fpb/ajazz-ak820-pro) hard
 | 0 — Foundation | ✅ | Tauri shell, workspace, HID transport, probe handshake |
 | 1 — Lighting | ✅ | 20 modes + secondary colour + brightness / speed / direction |
 | 2 — System | ✅ | Device info, battery, sleep timer, profile, game-mode |
-| 3 — Keymap | ✅ | Base + Fn layer editor, visual ISO-DE surface, 128-slot round-trip, factory-default reset |
+| 3 — Keymap | ✅ | Base + Fn layer editor, visual ISO-DE surface, 128-slot round-trip, factory-default reset, knob remapping |
 | 4 — Macros | ✅ | Recorder, editor, ActionCatalog integration, hardware-verified |
 | 5a — Per-key RGB | ✅ | Protocol + CLI + click-to-paint UI in the Lighting view |
-| 5b — TFT display | 🟡 | Protocol + CLI upload verified at wire level; visibility flip pending USB pcap of the official Windows tool |
-| 6a — Now-Playing reader | ✅ | macOS Music.app + Spotify desktop, surfaced in System view |
-| 6b — Automations engine | ✅ | AppleScript / Shortcut / Shell library, 15 curated starters, keyboard-side triggers via F13–F24 markers |
-| 6c — Cross-cutting presets | ✅ | 10 curated profiles across Gaming / Dev / Office / Creative / Lifestyle |
-| 6d — Audio-reactive lighting | 🧪 alpha | ScreenCaptureKit + Hann-windowed real FFT → bass/mids/highs → Spectrum preset on the per-key grid. Two-stage Alpha unlock in the Lighting view. Real-music smoothness still WIP (firmware HID pipeline saturates at ~15 fps for a full 128-LED update). |
-| 6e — Now-playing on TFT | 🛣 | Gated on Phase 5b — stream the Now-Playing reader's snapshot to the keyboard's display |
-| 6f — iCloud profile sync | 🧪 beta | Automations library round-trips through `~/Library/Mobile Documents/com~apple~CloudDocs/ak820pro-modder/`. Toggle + Push/Pull/Refresh in System view. Per-record merge + custom-LED snapshots + settings come in 0.7.x. |
-| 7 — Cross-platform | 🛣 | Windows + Linux builds via GitHub Actions |
-| 8 — Multi-layout | 🧪 beta | ANSI, ISO-UK, ISO-ES, ISO-FR variants shipped alongside ISO-DE; layout picker in the sidebar with `localStorage` persistence. All four are **🧪 unverified** — slot mapping hand-derived from the AJAZZ ISO-DE export without hardware confirmation. JIS deferred — Japanese boards need hardware verification due to extra physical keys (Henkan, Muhenkan). |
+| 5b — TFT display | ✅ | Protocol + CLI + in-app UI (presets, custom upload, factory reset) |
+| 6 — Windows CI | ✅ | GitHub Actions on `windows-latest` — fmt, clippy, test, MSI + NSIS bundle artefacts |
+| 7 — Multi-layout | 🛣 | ANSI, ISO-UK, ISO-ES, ISO-FR variants with a sidebar layout picker. JIS deferred — needs hardware verification. |
+| 8 — Cross-platform | 🛣 | macOS + Linux signed builds, parity testing |
 
 ## Contributing
 
 This is an open project. We need:
 
-- 🧪 **Hardware testers** — `v0.6.0-beta` is built for **ISO-DE only**. If you own an ANSI / ISO-FR / ISO-ES / ISO-UK / JIS AK820 Pro, the wire protocol still works (lighting, system, per-key RGB, TFT), but the Keymap surface will be mislabelled. Capture your physical layout into a new file under `src/data/layouts/` — see the layouts directory's `index.ts` for the three-step add-a-layout recipe.
-- 🕵️ **Reverse engineers** — USB pcap captures of the official Windows tool doing specific actions (especially TFT upload and the per-key RGB enable path).
+- 🧪 **Hardware testers** — especially on **non-ISO-DE** AK820 Pro variants. The wire protocol still works (lighting, system, per-key RGB, TFT), but the Keymap surface will be mislabelled until multi-layout support lands.
+- 🕵️ **Reverse engineers** — USB pcap captures of the official Windows tool doing specific actions we haven't fully decoded yet.
 - 🦀 **Rust developers** — protocol modules, error handling, additional decoders.
-- ⚛️ **Frontend developers** — UI for TFT image upload, per-key RGB paint mode, audio-reactive visualisation.
+- ⚛️ **Frontend developers** — polish, accessibility, new views.
 - 📝 **Docs writers** — better install instructions per platform.
 
 Read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a PR. Issues are open — see the [issue templates](.github/ISSUE_TEMPLATE) for the kind of structured info that makes a bug report or protocol finding actually actionable.
@@ -232,4 +228,4 @@ Hardware control surfaces are inherently risky. Read [`SECURITY.md`](SECURITY.md
 
 ---
 
-<sub>v0.6.0-beta · made with ❤️ for the macOS mechanical-keyboard community · open issues / PRs at [github.com/wsclx/ak820pro-modder](https://github.com/wsclx/ak820pro-modder)</sub>
+<sub>v0.7.0-beta · made with ❤️ for the mechanical-keyboard community · open issues / PRs at [github.com/wsclx/ak820pro-modder](https://github.com/wsclx/ak820pro-modder)</sub>

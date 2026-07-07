@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Badge, BatteryBar, Button, Card, ErrorBanner, KVList, Mono, formatInt, hex4 } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { formatError } from "../errors";
+import { useCapabilities } from "../capabilities";
 
 interface DeviceInfoReport {
   rom_size: number;
@@ -48,11 +49,13 @@ interface SleepPreset {
 }
 
 export function System() {
+  const caps = useCapabilities();
   const [info, setInfo] = useState<DeviceInfoReport | null>(null);
   const [gm, setGm] = useState<GameMode | null>(null);
   const [presets, setPresets] = useState<SleepPreset[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [clockSynced, setClockSynced] = useState(false);
 
   async function refresh() {
     setBusy(true);
@@ -85,11 +88,30 @@ export function System() {
     try {
       const next = { ...gm, sleep_time: value };
       await invoke("set_game_mode", { mode: next });
-      const readback = await invoke<GameMode>("get_game_mode");
-      setGm(readback);
-      if (readback.sleep_time !== value) {
-        setErr(`Set sleep_time=${value} but keyboard reports ${readback.sleep_time}`);
+      if (caps.can_read_back) {
+        const readback = await invoke<GameMode>("get_game_mode");
+        setGm(readback);
+        if (readback.sleep_time !== value) {
+          setErr(`Set sleep_time=${value} but keyboard reports ${readback.sleep_time}`);
+        }
+      } else {
+        // Win-native protocol is write-only here — the checksum-verified
+        // write is the confirmation.
+        setGm(next);
       }
+    } catch (e) {
+      setErr(formatError(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncClock() {
+    setBusy(true);
+    setErr(null);
+    try {
+      await invoke("sync_clock");
+      setClockSynced(true);
     } catch (e) {
       setErr(formatError(e));
     } finally {
@@ -116,7 +138,7 @@ export function System() {
           <Card title="Device">
             {info === null ? (
               <p className="text-sm text-fg-2">Reading…</p>
-            ) : (
+            ) : caps.can_read_device_info ? (
               <KVList
                 rows={[
                   {
@@ -149,6 +171,26 @@ export function System() {
                   },
                 ]}
               />
+            ) : (
+              <>
+                <KVList
+                  rows={[
+                    {
+                      label: "VID:PID",
+                      value: <Mono>{hex4(info.vid)}:{hex4(info.pid)}</Mono>,
+                    },
+                    {
+                      label: "Mode",
+                      value: <Badge tone="accent">Win switch</Badge>,
+                    },
+                  ]}
+                />
+                <p className="mt-4 border-t border-line/60 pt-3 text-xs text-fg-3">
+                  Firmware, battery, and profile telemetry aren't exposed by the
+                  keyboard's Windows-native protocol (the hardware Mac/Win
+                  switch is on Win). Settings writes below still work.
+                </p>
+              </>
             )}
           </Card>
 
@@ -177,7 +219,9 @@ export function System() {
                   ))}
                 </div>
                 <p className="mt-4 border-t border-line/60 pt-3 text-xs text-fg-3">
-                  After a write the keyboard's value is read back to confirm — UI updates only after the round-trip succeeds.
+                  {caps.can_read_back
+                    ? "After a write the keyboard's value is read back to confirm — UI updates only after the round-trip succeeds."
+                    : "The Windows-native protocol confirms writes with a checksum instead of a read-back."}
                 </p>
               </>
             )}
@@ -185,22 +229,35 @@ export function System() {
         </div>
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <Card title="Other settings">
-            {gm === null ? (
-              <p className="text-sm text-fg-2">Reading…</p>
-            ) : (
-              <KVList
-                rows={[
-                  { label: "Key delay", value: <Mono>{gm.key_delay}</Mono> },
-                  { label: "Report rate", value: <Mono>{gm.report_rate}</Mono> },
-                  { label: "TFT display time", value: <Mono>{gm.tft_display_time}</Mono> },
-                  { label: "Stability mode", value: <Mono>{gm.stability_mode}</Mono> },
-                  { label: "Auto calibration", value: <Mono>{gm.auto_calibration}</Mono> },
-                  { label: "Single-key wakeup", value: <Mono>{gm.single_key_wakeup}</Mono> },
-                ]}
-              />
-            )}
-          </Card>
+          {caps.can_read_back && (
+            <Card title="Other settings">
+              {gm === null ? (
+                <p className="text-sm text-fg-2">Reading…</p>
+              ) : (
+                <KVList
+                  rows={[
+                    { label: "Key delay", value: <Mono>{gm.key_delay}</Mono> },
+                    { label: "Report rate", value: <Mono>{gm.report_rate}</Mono> },
+                    { label: "TFT display time", value: <Mono>{gm.tft_display_time}</Mono> },
+                    { label: "Stability mode", value: <Mono>{gm.stability_mode}</Mono> },
+                    { label: "Auto calibration", value: <Mono>{gm.auto_calibration}</Mono> },
+                    { label: "Single-key wakeup", value: <Mono>{gm.single_key_wakeup}</Mono> },
+                  ]}
+                />
+              )}
+            </Card>
+          )}
+          {caps.can_clock_sync && (
+            <Card title="Onboard clock">
+              <p className="mb-4 text-sm text-fg-2">
+                Sync the keyboard's internal clock to this computer's local
+                time — it drives the built-in clock screens on the TFT display.
+              </p>
+              <Button variant="primary" onClick={() => void syncClock()} disabled={busy}>
+                {clockSynced ? "Synced ✓" : "Sync clock now"}
+              </Button>
+            </Card>
+          )}
         </div>
       </div>
     </>
