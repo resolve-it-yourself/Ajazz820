@@ -9,7 +9,10 @@
 use std::time::{Duration, Instant};
 
 fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn open(api: &hidapi::HidApi, usage_page: u16) -> Option<hidapi::HidDevice> {

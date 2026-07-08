@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn open13(api: &hidapi::HidApi) -> hidapi::HidDevice {
@@ -33,7 +36,7 @@ fn ctrl(cmd: u8, b2: u8, b8: u8) -> [u8; 64] {
 
 fn poll(dev: &hidapi::HidDevice, label: &str, rounds: usize, delay_ms: u64) -> usize {
     let mut distinct = 0;
-    let mut last = vec![0u8; 65];
+    let mut last = [0u8; 65];
     for i in 0..rounds {
         std::thread::sleep(Duration::from_millis(delay_ms));
         let mut buf = [0u8; 65];

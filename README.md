@@ -30,6 +30,7 @@ The official Epomaker / Ajazz driver is closed-source, bloated, and hard to scri
 | Keymap remap | ✅ | ✅ base + Fn layer + factory-default reset |
 | Macro recorder | ✅ | ✅ live capture in the app |
 | TFT image upload | ✅ | ✅ presets, custom PNG/JPEG/GIF, factory reset |
+| Now-Playing on the TFT | ❌ | ✅ album art + track + progress bar from Spotify / YouTube / any media app, keeps running from the tray |
 | Knob remapping | ✅ | ✅ dedicated control in the Keymap view |
 | Cross-platform builds | ❌ Windows only | 🛣 macOS + Linux on the roadmap |
 

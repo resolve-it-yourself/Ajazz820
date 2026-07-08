@@ -348,8 +348,8 @@ impl WinTransport {
         self.send(&Self::ctrl_frame(cmd, arg, n_packets as u8))?;
         let mut out = Vec::with_capacity(n_packets * FRAME_LEN);
         let mut collected = 0;
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_millis(400 + 200 * n_packets as u64);
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(400 + 200 * n_packets as u64);
         while collected < n_packets && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(5));
             let f = self.get()?;
@@ -414,11 +414,16 @@ impl WinTransport {
             bulk.write(&report)?;
             trace!(chunk = i, "bulk chunk written");
 
-            // Wait for the firmware's per-chunk ack ([0x5A, 0x02, …]).
-            let deadline =
-                std::time::Instant::now() + std::time::Duration::from_millis(1000);
+            // Wait for the firmware's per-chunk ack ([0x5A, 0x02, …]), but
+            // only up to ~the official tool's inter-chunk spacing (~140 ms).
+            // On firmware that never surfaces the ack in our feature buffer,
+            // a longer deadline turns a 9-chunk frame into 9+ s of transfer
+            // — during which the panel sits in its "loading" animation.
+            // 150 ms keeps the no-ack worst case at ~1.4 s per frame while
+            // still pacing chunks the way the official tool does.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                std::thread::sleep(std::time::Duration::from_millis(15));
                 let f = self.get()?;
                 if f.len() >= 2 && f[0] == 0x5A {
                     break;

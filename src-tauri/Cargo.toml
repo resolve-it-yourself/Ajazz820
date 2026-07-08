@@ -17,8 +17,18 @@ tauri-build = { version = "2.0", features = [] }
 
 [dependencies]
 ak820-protocol = { path = "../crates/ak820-protocol" }
-tauri = { version = "2.1", features = ["devtools"] }
+# `tray-icon` + `image-png`: the Now-Playing-on-TFT feature keeps the app
+# alive in the system tray so the panel stays updated with the main window
+# closed.
+tauri = { version = "2.1", features = ["devtools", "tray-icon", "image-png"] }
 tauri-plugin-shell = "2.0"
+# Launch-at-login for the Now-Playing background mode. Registered with
+# `--hidden` so autostarted instances go straight to the tray.
+tauri-plugin-autostart = "2.0"
+# With autostart + tray in play, a second manual launch must not spawn a
+# second process (two HID owners fight over the keyboard) — it focuses
+# the running instance instead.
+tauri-plugin-single-instance = "2.0"
 # Native file-open dialog for the TFT image upload (Phase 5d). Lets the
 # frontend get a real filesystem path the backend can `std::fs::read`,
 # avoiding the JSON-array-of-bytes IPC overhead of passing the file
@@ -34,3 +44,19 @@ thiserror = { workspace = true }
 # TFT restore paths. `macros` so we can keep using #[tauri::command]
 # attrs that depend on tokio's spawn.
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "time", "macros"] }
+# Text rasterisation for the Now-Playing TFT frames (monospace bitmap
+# fonts onto our RGB565-LE framebuffer). ~30 KB compiled.
+embedded-graphics = "0.8"
+# Album-art decode + resize for the Now-Playing TFT frames. Same crate/
+# featureset the protocol crate already uses for the TFT image pipeline.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# System Media Transport Controls reader — the OS-level now-playing feed
+# that Spotify, browsers (YouTube), and every modern media app publish to.
+windows = { version = "0.61", features = [
+    "Media_Control",
+    "Foundation",
+    "Foundation_Collections",
+    "Storage_Streams",
+] }

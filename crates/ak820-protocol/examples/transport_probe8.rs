@@ -77,7 +77,9 @@ fn main() {
                 let n = distinct_colors(&t);
                 println!("   mode 0x{mode_byte:02x} accepted — {n} distinct colours now");
                 if n > 20 {
-                    println!("   *** RAINBOW VISIBLE — mode 0x{mode_byte:02x} is the custom mode ***");
+                    println!(
+                        "   *** RAINBOW VISIBLE — mode 0x{mode_byte:02x} is the custom mode ***"
+                    );
                     return;
                 }
             }

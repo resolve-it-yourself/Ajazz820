@@ -369,11 +369,17 @@ impl Connection {
                 continue;
             };
             if frame.first() != Some(&MAGIC_INCOMING) {
-                trace!(magic = frame.first().copied().unwrap_or(0), "ignoring non-response packet");
+                trace!(
+                    magic = frame.first().copied().unwrap_or(0),
+                    "ignoring non-response packet"
+                );
                 continue;
             }
             if frame.get(1) != Some(&expected_cmd) {
-                trace!(cmd = frame.get(1).copied().unwrap_or(0), "ignoring response for different cmd");
+                trace!(
+                    cmd = frame.get(1).copied().unwrap_or(0),
+                    "ignoring response for different cmd"
+                );
                 continue;
             }
             return Ok(frame[HEADER_LEN..frame.len().min(PACKET_LEN)].to_vec());
@@ -539,7 +545,10 @@ impl Connection {
         #[cfg(target_os = "windows")]
         if self.is_win_native() {
             let table = win::keymap_table(km);
-            info!(bytes = table.len(), "Win-mode keymap write (cmd 0x19 + 0x15)");
+            info!(
+                bytes = table.len(),
+                "Win-mode keymap write (cmd 0x19 + 0x15)"
+            );
             return self.win()?.write_keymap(&table);
         }
         let payload = km.encode();
@@ -874,7 +883,10 @@ impl Connection {
         #[cfg(target_os = "windows")]
         if self.is_win_native() {
             let pkt = win::time_packet(year, month, day, hour, minute, second);
-            info!(year, month, day, hour, minute, second, "Win-mode clock sync (cmd 0x28)");
+            info!(
+                year,
+                month, day, hour, minute, second, "Win-mode clock sync (cmd 0x28)"
+            );
             return self.win()?.write_txn(win::CMD_SET_TIME, 0, &pkt);
         }
         let _ = (year, month, day, hour, minute, second);

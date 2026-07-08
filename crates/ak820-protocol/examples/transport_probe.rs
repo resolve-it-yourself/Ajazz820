@@ -15,7 +15,10 @@ fn frame_get_device_info() -> [u8; 64] {
 }
 
 fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn read_until_reply(dev: &hidapi::HidDevice, label: &str, total_ms: u64) -> bool {
@@ -26,7 +29,11 @@ fn read_until_reply(dev: &hidapi::HidDevice, label: &str, total_ms: u64) -> bool
             Ok(0) => continue,
             Ok(n) => {
                 println!("   [{label}] RX {n} B: {}", hex(&buf[..n.min(24)]));
-                let body = if buf[0] == 0x00 { &buf[1..n] } else { &buf[..n] };
+                let body = if buf[0] == 0x00 {
+                    &buf[1..n]
+                } else {
+                    &buf[..n]
+                };
                 if body.first() == Some(&0x55) && body.get(1) == Some(&GET_DEVICE_INFO) {
                     println!("   [{label}] *** VALID GET_DEVICE_INFO RESPONSE ***");
                     return true;

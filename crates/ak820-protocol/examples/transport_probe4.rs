@@ -4,7 +4,10 @@
 use std::time::Duration;
 
 fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn open(api: &hidapi::HidApi, usage_page: u16) -> Option<hidapi::HidDevice> {
@@ -30,7 +33,10 @@ fn send_and_poll(dev: &hidapi::HidDevice, label: &str, frame: &[u8; 64]) {
         if let Ok(n) = dev.get_feature_report(&mut rbuf) {
             let status = rbuf[4]; // byte 3 of the frame (after report-id byte)
             if status != 0x00 {
-                println!("[{label}] status 0x{status:02x}  buf: {}", hex(&rbuf[..n.min(20)]));
+                println!(
+                    "[{label}] status 0x{status:02x}  buf: {}",
+                    hex(&rbuf[..n.min(20)])
+                );
                 return;
             }
         }

@@ -1,10 +1,10 @@
 /**
  * TFT Display — preset animations, custom image upload, factory reset.
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { Badge, Button, Card, ErrorBanner } from "../components/ui";
+import { Badge, Button, Card, ErrorBanner, Toggle } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { formatError } from "../errors";
 import { useCapabilities } from "../capabilities";
@@ -19,6 +19,19 @@ interface TftPresetInfo {
 
 type FitMode = "fill" | "contain" | "stretch";
 
+interface NowPlayingTftInfo {
+  supported: boolean;
+  enabled: boolean;
+  status: {
+    running: boolean;
+    source: string | null;
+    title: string | null;
+    artist: string | null;
+    is_playing: boolean;
+  };
+  background: { close_to_tray: boolean; launch_at_login: boolean };
+}
+
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms} ms`;
   const s = ms / 1000;
@@ -30,6 +43,134 @@ function formatDuration(ms: number): string {
 function basename(path: string): string {
   const parts = path.split(/[/\\]/);
   return parts[parts.length - 1] ?? path;
+}
+
+/**
+ * Now-Playing on the TFT: mirrors whatever Windows' media session reports
+ * (Spotify, YouTube in a browser, …) onto the panel — album art, track,
+ * artist, progress bar. The backend loop runs independently of this view;
+ * the card just reads status and flips settings.
+ */
+function NowPlayingCard({ onError }: { onError: (msg: string | null) => void }) {
+  const [info, setInfo] = useState<NowPlayingTftInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const refresh = useCallback(() => {
+    invoke<NowPlayingTftInfo>("now_playing_tft_info")
+      .then(setInfo)
+      .catch(() => {
+        /* backend not ready yet — next poll retries */
+      });
+  }, []);
+
+  // Poll while mounted so the "what's playing" line tracks the music.
+  useEffect(() => {
+    refresh();
+    const id = setInterval(refresh, 2000);
+    return () => clearInterval(id);
+  }, [refresh]);
+
+  async function run(action: () => Promise<unknown>) {
+    setBusy(true);
+    onError(null);
+    try {
+      await action();
+      refresh();
+    } catch (e) {
+      onError(formatError(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const enabled = info?.enabled ?? false;
+  const status = info?.status;
+  const trackLine = !status?.running
+    ? null
+    : status.title
+      ? `${status.is_playing ? "▶" : "⏸"} ${status.title}${status.artist ? ` — ${status.artist}` : ""}${status.source ? ` · ${status.source}` : ""}`
+      : "Nothing playing right now — start some music and the panel follows.";
+
+  return (
+    <Card
+      title={
+        <span className="inline-flex items-center gap-2">
+          <span>Now Playing</span>
+          <Badge tone="neutral">New</Badge>
+        </span>
+      }
+    >
+      <p className="text-sm text-fg-2">
+        Shows the music you're playing — Spotify, YouTube in a browser, any app with Windows media
+        controls — on the TFT with album art, track, and artist. The panel updates only when the
+        media changes (new track, pause/resume, new art), so it stays rock-steady in between.
+      </p>
+
+      {info && !info.supported && (
+        <p className="mt-3 text-sm text-warn">Only available on Windows builds.</p>
+      )}
+
+      <div className="mt-4 flex flex-col gap-3">
+        <Toggle
+          checked={enabled}
+          disabled={busy || !info?.supported}
+          onChange={(v) => void run(() => invoke("now_playing_tft_set_enabled", { enabled: v }))}
+        >
+          Show now playing on the TFT
+        </Toggle>
+
+        {enabled && trackLine && (
+          <p className="rounded-md border border-line bg-surface-raised px-3 py-2 text-sm text-fg-1">
+            {trackLine}
+          </p>
+        )}
+
+        {info?.supported && (
+          <>
+            <div className="mt-1 border-t border-line pt-3">
+              <p className="text-xs uppercase tracking-wider text-fg-3">Keep it running</p>
+              <div className="mt-2 flex flex-col gap-2">
+                <Toggle
+                  checked={info.background.close_to_tray}
+                  disabled={busy}
+                  onChange={(v) =>
+                    void run(() =>
+                      invoke("set_background_settings", {
+                        closeToTray: v,
+                        launchAtLogin: info.background.launch_at_login,
+                      }),
+                    )
+                  }
+                >
+                  Keep running in the tray when the window is closed
+                </Toggle>
+                <Toggle
+                  checked={info.background.launch_at_login}
+                  disabled={busy}
+                  onChange={(v) =>
+                    void run(() =>
+                      invoke("set_background_settings", {
+                        closeToTray: info.background.close_to_tray,
+                        launchAtLogin: v,
+                      }),
+                    )
+                  }
+                >
+                  Start with Windows (hidden in the tray)
+                </Toggle>
+              </div>
+              <p className="mt-3 text-xs text-fg-3">
+                The keyboard can't fetch music data on its own, so the app pushes frames in the
+                background — enable both switches above and it keeps working with the window
+                closed. Needs the USB cable or the 2.4 GHz dongle; Bluetooth can't carry TFT
+                uploads.
+              </p>
+            </div>
+          </>
+        )}
+      </div>
+    </Card>
+  );
 }
 
 export function Tft() {
@@ -130,6 +271,8 @@ export function Tft() {
       <ErrorBanner>{err}</ErrorBanner>
 
       <div className="grid gap-6">
+        <NowPlayingCard onError={setErr} />
+
         <Card title={<span className="inline-flex items-center gap-2"><span>Custom image</span><Badge tone="neutral">Beta</Badge></span>}>
           <p className="text-sm text-fg-2">
             Pick a PNG, JPEG, or GIF — decoded, resized to 128×128, quantised to RGB565, and uploaded.

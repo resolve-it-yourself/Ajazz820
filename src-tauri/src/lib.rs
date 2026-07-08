@@ -15,7 +15,14 @@ use tauri::{Manager, State};
 use tokio::sync::Mutex;
 use tracing_subscriber::EnvFilter;
 
+mod now_playing;
+mod now_playing_render;
+mod now_playing_tft;
+mod settings;
 mod tft_memory;
+mod tft_text;
+use now_playing_tft::{NowPlayingTftState, TrackStatus};
+use settings::{BackgroundSettings, SettingsStore};
 use tft_memory::TftMemory;
 
 #[derive(Debug, thiserror::Error, Serialize)]
@@ -177,7 +184,14 @@ async fn sync_clock(state: State<'_, Arc<ConnState>>) -> Result<(), AppError> {
         }
         let mut t = SystemTimeW::default();
         GetLocalTime(&mut t);
-        (t.year, t.month as u8, t.day as u8, t.hour as u8, t.minute as u8, t.second as u8)
+        (
+            t.year,
+            t.month as u8,
+            t.day as u8,
+            t.hour as u8,
+            t.minute as u8,
+            t.second as u8,
+        )
     };
     #[cfg(not(target_os = "windows"))]
     let (y, mo, d, h, mi, s) = {
@@ -189,7 +203,11 @@ async fn sync_clock(state: State<'_, Arc<ConnState>>) -> Result<(), AppError> {
         let days = secs / 86400;
         let (mut yy, mut rem) = (1970u16, days);
         loop {
-            let len = if (yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0 { 366 } else { 365 };
+            let len = if (yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0 {
+                366
+            } else {
+                365
+            };
             if rem < len {
                 break;
             }
@@ -197,14 +215,34 @@ async fn sync_clock(state: State<'_, Arc<ConnState>>) -> Result<(), AppError> {
             yy += 1;
         }
         let leap = (yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0;
-        let ml = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let ml = [
+            31,
+            if leap { 29 } else { 28 },
+            31,
+            30,
+            31,
+            30,
+            31,
+            31,
+            30,
+            31,
+            30,
+            31,
+        ];
         let mut mm = 0usize;
         while rem >= ml[mm] {
             rem -= ml[mm];
             mm += 1;
         }
         let tod = secs % 86400;
-        (yy, (mm + 1) as u8, (rem + 1) as u8, (tod / 3600) as u8, ((tod % 3600) / 60) as u8, (tod % 60) as u8)
+        (
+            yy,
+            (mm + 1) as u8,
+            (rem + 1) as u8,
+            (tod / 3600) as u8,
+            ((tod % 3600) / 60) as u8,
+            (tod % 60) as u8,
+        )
     };
 
     state
@@ -301,6 +339,7 @@ async fn get_game_mode(state: State<'_, Arc<ConnState>>) -> Result<GameMode, App
 async fn set_game_mode(
     state: State<'_, Arc<ConnState>>,
     memory: State<'_, Arc<TftMemory>>,
+    npt: State<'_, Arc<NowPlayingTftState>>,
     mode: GameMode,
 ) -> Result<(), AppError> {
     state
@@ -310,7 +349,7 @@ async fn set_game_mode(
             Ok(())
         })
         .await?;
-    restore_tft_quietly(memory.inner().clone()).await;
+    restore_tft_quietly(memory.inner().clone(), npt.inner().clone()).await;
     Ok(())
 }
 
@@ -366,6 +405,7 @@ async fn get_default_fn_keymap(state: State<'_, Arc<ConnState>>) -> Result<Keyma
 async fn set_keymap(
     state: State<'_, Arc<ConnState>>,
     memory: State<'_, Arc<TftMemory>>,
+    npt: State<'_, Arc<NowPlayingTftState>>,
     keymap: Keymap,
 ) -> Result<(), AppError> {
     state
@@ -375,7 +415,7 @@ async fn set_keymap(
             Ok(())
         })
         .await?;
-    restore_tft_quietly(memory.inner().clone()).await;
+    restore_tft_quietly(memory.inner().clone(), npt.inner().clone()).await;
     Ok(())
 }
 
@@ -383,6 +423,7 @@ async fn set_keymap(
 async fn set_fn_keymap(
     state: State<'_, Arc<ConnState>>,
     memory: State<'_, Arc<TftMemory>>,
+    npt: State<'_, Arc<NowPlayingTftState>>,
     keymap: Keymap,
 ) -> Result<(), AppError> {
     state
@@ -392,7 +433,7 @@ async fn set_fn_keymap(
             Ok(())
         })
         .await?;
-    restore_tft_quietly(memory.inner().clone()).await;
+    restore_tft_quietly(memory.inner().clone(), npt.inner().clone()).await;
     Ok(())
 }
 
@@ -410,6 +451,7 @@ async fn get_macros(state: State<'_, Arc<ConnState>>) -> Result<Vec<Macro>, AppE
 async fn set_macros(
     state: State<'_, Arc<ConnState>>,
     memory: State<'_, Arc<TftMemory>>,
+    npt: State<'_, Arc<NowPlayingTftState>>,
     macros: Vec<Macro>,
 ) -> Result<(), AppError> {
     state
@@ -419,7 +461,7 @@ async fn set_macros(
             Ok(())
         })
         .await?;
-    restore_tft_quietly(memory.inner().clone()).await;
+    restore_tft_quietly(memory.inner().clone(), npt.inner().clone()).await;
     Ok(())
 }
 
@@ -437,6 +479,7 @@ async fn get_custom_led(state: State<'_, Arc<ConnState>>) -> Result<CustomLedMap
 async fn set_custom_led(
     state: State<'_, Arc<ConnState>>,
     memory: State<'_, Arc<TftMemory>>,
+    npt: State<'_, Arc<NowPlayingTftState>>,
     map: CustomLedMap,
 ) -> Result<(), AppError> {
     state
@@ -446,7 +489,7 @@ async fn set_custom_led(
             Ok(())
         })
         .await?;
-    restore_tft_quietly(memory.inner().clone()).await;
+    restore_tft_quietly(memory.inner().clone(), npt.inner().clone()).await;
     Ok(())
 }
 
@@ -483,6 +526,7 @@ async fn force_reconnect(state: State<'_, Arc<ConnState>>) -> Result<(), AppErro
 async fn apply_lighting(
     state: State<'_, Arc<ConnState>>,
     memory: State<'_, Arc<TftMemory>>,
+    npt: State<'_, Arc<NowPlayingTftState>>,
     config: LightingConfig,
 ) -> Result<(), AppError> {
     // Stale-handle retry is now handled generically by `ConnState::with`.
@@ -496,7 +540,7 @@ async fn apply_lighting(
     // SET_LED_EFFECT is observed (and confirmed against the AJAZZ web
     // driver) to reset the TFT to its factory animation. Re-apply what
     // the user last asked the TFT to show.
-    restore_tft_quietly(memory.inner().clone()).await;
+    restore_tft_quietly(memory.inner().clone(), npt.inner().clone()).await;
     Ok(())
 }
 
@@ -505,7 +549,15 @@ async fn apply_lighting(
 /// touch the TFT). Errors are downgraded to a warn-level log because
 /// the caller's primary command already succeeded — surfacing a TFT
 /// restore failure as a hard error would mis-attribute the blame.
-async fn restore_tft_quietly(memory: Arc<TftMemory>) {
+///
+/// When the Now-Playing loop is running it owns the panel: instead of
+/// re-uploading a stale preset we poke the loop to repaint the live card
+/// on its next tick.
+async fn restore_tft_quietly(memory: Arc<TftMemory>, npt: Arc<NowPlayingTftState>) {
+    if npt.is_running().await {
+        npt.force_refresh();
+        return;
+    }
     if let Err(e) = memory.restore_after_side_effect().await {
         tracing::warn!("TFT restore after side-effecting command failed: {e:?}");
     }
@@ -602,10 +654,7 @@ async fn apply_tft_image(
 }
 
 #[tauri::command]
-async fn apply_tft_preset(
-    memory: State<'_, Arc<TftMemory>>,
-    id: String,
-) -> Result<(), AppError> {
+async fn apply_tft_preset(memory: State<'_, Arc<TftMemory>>, id: String) -> Result<(), AppError> {
     // Build the animation off-thread — pixel generation for the busier
     // presets (scanline, checkerboard) does a ~half-megabyte of allocation
     // and we don't want to block the tokio worker on that.
@@ -638,6 +687,95 @@ async fn tft_forget_memory(memory: State<'_, Arc<TftMemory>>) -> Result<(), AppE
     Ok(())
 }
 
+/* --------------------------------------------- Now-Playing on TFT (5e) --
+ *
+ * A persisted, self-resuming feature: the enabled flag lives in
+ * settings.json, the polling loop starts with the app (see `setup`), and
+ * the tray + autostart settings keep the app alive in the background so
+ * the panel stays current with the main window closed.
+ */
+
+/// Everything the Now-Playing card needs in one call.
+#[derive(Serialize)]
+struct NowPlayingTftInfo {
+    /// False on non-Windows builds (no SMTC feed to read).
+    supported: bool,
+    enabled: bool,
+    status: TrackStatus,
+    background: BackgroundSettings,
+}
+
+#[tauri::command]
+async fn now_playing_tft_info(
+    npt: State<'_, Arc<NowPlayingTftState>>,
+    store: State<'_, Arc<SettingsStore>>,
+) -> Result<NowPlayingTftInfo, AppError> {
+    let settings = store.get().await;
+    Ok(NowPlayingTftInfo {
+        supported: cfg!(target_os = "windows"),
+        enabled: settings.now_playing.enabled,
+        status: npt.status(),
+        background: settings.background,
+    })
+}
+
+/// Master switch. Persists, then starts/stops the loop immediately.
+#[tauri::command]
+async fn now_playing_tft_set_enabled(
+    conn: State<'_, Arc<ConnState>>,
+    memory: State<'_, Arc<TftMemory>>,
+    npt: State<'_, Arc<NowPlayingTftState>>,
+    store: State<'_, Arc<SettingsStore>>,
+    enabled: bool,
+) -> Result<(), AppError> {
+    store.update(|s| s.now_playing.enabled = enabled).await;
+    if enabled {
+        npt.start(conn.inner().clone(), memory.inner().clone())
+            .await;
+    } else {
+        npt.stop().await;
+    }
+    Ok(())
+}
+
+/// Background behaviour: close-to-tray + launch-at-login. The autostart
+/// registration is applied right away (registry write on Windows).
+#[tauri::command]
+async fn set_background_settings(
+    app: tauri::AppHandle,
+    store: State<'_, Arc<SettingsStore>>,
+    close_to_tray: bool,
+    launch_at_login: bool,
+) -> Result<(), AppError> {
+    store
+        .update(|s| {
+            s.background.close_to_tray = close_to_tray;
+            s.background.launch_at_login = launch_at_login;
+        })
+        .await;
+    sync_autostart_registration(&app, launch_at_login);
+    Ok(())
+}
+
+/// Align the OS launch-at-login registration with the setting. Failures
+/// are logged, not fatal — the in-app feature still works this session.
+fn sync_autostart_registration(app: &tauri::AppHandle, want: bool) {
+    use tauri_plugin_autostart::ManagerExt;
+    let autolaunch = app.autolaunch();
+    let current = autolaunch.is_enabled().unwrap_or(false);
+    if current == want {
+        return;
+    }
+    let result = if want {
+        autolaunch.enable()
+    } else {
+        autolaunch.disable()
+    };
+    if let Err(e) = result {
+        tracing::warn!("autostart registration ({want}) failed: {e}");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -650,8 +788,37 @@ pub fn run() {
     tauri::Builder::default()
         .manage(Arc::new(ConnState::default()))
         .manage(Arc::new(TftMemory::default()))
+        .manage(Arc::new(NowPlayingTftState::default()))
+        // Must be the first plugin: a second launch (e.g. the user opens
+        // the app while the autostarted tray instance is already running)
+        // would otherwise open a second HID owner. Instead, surface the
+        // window of the instance that already exists.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
+        // Autostarted instances get `--hidden` so they go straight to the
+        // tray and quietly resume the Now-Playing loop.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .on_window_event(|window, event| {
+            // Close-to-tray: when enabled, the X button hides the window
+            // and the app (Now-Playing loop included) keeps running.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let store = window.app_handle().state::<Arc<SettingsStore>>();
+                if store.close_to_tray() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             list_devices,
             get_capabilities,
@@ -681,9 +848,74 @@ pub fn run() {
             apply_tft_image,
             tft_factory_default,
             tft_forget_memory,
+            now_playing_tft_info,
+            now_playing_tft_set_enabled,
+            set_background_settings,
         ])
         .setup(|app| {
             use tauri::menu::{AboutMetadataBuilder, Menu, MenuItem, PredefinedMenuItem, SubmenuBuilder};
+
+            // ---- Settings + Now-Playing auto-resume ---------------------
+            let store = Arc::new(SettingsStore::load(
+                app.path()
+                    .app_data_dir()
+                    .unwrap_or_else(|_| std::path::PathBuf::from(".")),
+            ));
+            app.manage(store.clone());
+
+            // Launched by the OS at login (or by a user shortcut) with
+            // `--hidden`: start in the tray, no window flash.
+            if std::env::args().any(|a| a == "--hidden") {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+
+            // Resume the Now-Playing loop + align the login registration
+            // off the main thread — both touch I/O and neither may delay
+            // first paint.
+            {
+                let app_handle = app.handle().clone();
+                let store = store.clone();
+                tauri::async_runtime::spawn(async move {
+                    let settings = store.get().await;
+                    sync_autostart_registration(&app_handle, settings.background.launch_at_login);
+                    if settings.now_playing.enabled {
+                        let npt = app_handle.state::<Arc<NowPlayingTftState>>().inner().clone();
+                        let conn = app_handle.state::<Arc<ConnState>>().inner().clone();
+                        let memory = app_handle.state::<Arc<TftMemory>>().inner().clone();
+                        npt.start(conn, memory).await;
+                    }
+                });
+            }
+
+            // ---- System tray ---------------------------------------------
+            // Keeps the app reachable (and the Now-Playing loop alive) when
+            // the main window is hidden via close-to-tray.
+            {
+                use tauri::tray::TrayIconBuilder;
+                let show = MenuItem::with_id(app, "tray_show", "Open AK820 Pro Modder", true, None::<&str>)?;
+                let quit = MenuItem::with_id(app, "tray_quit", "Quit", true, None::<&str>)?;
+                let tray_menu = Menu::with_items(app, &[&show, &quit])?;
+                let mut tray = TrayIconBuilder::with_id("main-tray")
+                    .tooltip("AK820 Pro Modder")
+                    .menu(&tray_menu)
+                    .on_menu_event(|app, event| match event.id().as_ref() {
+                        "tray_show" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.unminimize();
+                                let _ = win.set_focus();
+                            }
+                        }
+                        "tray_quit" => app.exit(0),
+                        _ => {}
+                    });
+                if let Some(icon) = app.default_window_icon() {
+                    tray = tray.icon(icon.clone());
+                }
+                tray.build(app)?;
+            }
 
             // About-dialog payload: version, copyright, "by wsclx" attribution,
             // and a homepage link so users discover the GitHub repo.

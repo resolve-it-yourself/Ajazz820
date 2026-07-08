@@ -363,12 +363,12 @@ ak820pro-modder/
 | 5b — TFT display | 🟡 protocol-only | `SET_TFT_USER_ANIMATION` (cmd 80), 4104-byte chunks on iface 3 (0xFF67), bespoke 8-byte chunk header, RGB565 LE pixels, CLI `tft solid/cycle` writes | upload reaches device but display still shows default animation — pending USB pcap of the official Windows tool for the activation sequence |
 | 5c — TFT presets | 🧪 beta | `tft_presets` module with 12 generated animations (2 diagnostic + 10 decorative). `apply_tft_preset` + `list_tft_presets` Tauri commands. TFT view replaces the "coming soon" placeholder. | first build of the diagnostic Quadrants preset showed only the top half active — root cause TBD, may be a different chunk-header byte or a pixel-stride issue; the web driver confirms AK820 = 128×128 in `tftConfig` |
 | 5d — TFT image upload | 🧪 beta | `tft_image` module decodes PNG / JPEG / GIF via `image` crate, fits via Fill/Contain/Stretch, quantises to RGB565, hands to the chunked uploader. Tauri command `apply_tft_image(path, fit)`. Native file picker via `tauri-plugin-dialog`. Factory-default button via `tft_factory_default` → `SET_TFT_BUILT_IN_INDEX(0)`. | MP4 / video deferred — would more than double the binary; users decimate to GIF first |
-| 5e — Live TFT presets | ⏳ pending | — | needs a polling architecture + bitmap-font rasteriser to render Battery / Volume / CPU / Clock onto the panel without uploading user pre-rendered images. Mario flagged 10 functional presets as desirable; tracked but not built yet |
+| 5e — Live TFT presets | 🟡 partial | **Now-Playing card shipped** (see 6e). The polling architecture + `tft_text` rasteriser it needed now exist in `src-tauri` — Battery / Volume / CPU / Clock presets can reuse the same loop pattern | remaining functional presets tracked but not built yet |
 | 6a — Now-Playing reader | ✅ done | JXA probe of Music.app + Spotify desktop every 2 s, surfaced in System view | Phase-6 preview for the TFT pipeline |
 | 6b — Automations engine | ✅ done | AppleScript / Shortcut / Shell library with 15 curated starters, persistence to `$APP_DATA/automations.json`, run-with-output panel, keyboard-side triggers via F13–F24 markers (Carbon RegisterEventHotKey via `tauri-plugin-global-shortcut`) | up to 12 keyboard-bindable automations at once |
 | 6c — Cross-cutting presets | ✅ done | 10 curated profiles across Gaming / Dev / Office / Creative / Lifestyle, additive apply with per-component opt-in | sparse keymap overrides + automation seeds resolved against starter library |
 | 6d — Audio-reactive lighting | 🧪 alpha | `crates/ak820-audio-reactive` — ScreenCaptureKit (`macos_13_0`) + `realfft` 3.5 → bass/mids/highs → 3-zone Spectrum preset on the per-key grid. Two-stage Alpha unlock in Lighting view (Locked/Unlocked + Streaming Off/On), `localStorage`-persisted. CLI smoke probe `ak820 audio meter`. | Real-music smoothness still flickery — wire-level cadence of `set_custom_led` (10 HID chunks per frame) saturates the firmware pipeline at ~15 fps. Frame deduplication kills the silence-flicker; faster-than-15-fps needs a protocol-layer change (skip per-chunk `read_response` in `set_many_at`). |
-| 6e — Now-playing on TFT | ⏳ pending | — | gated on Phase 5b activation sequence |
+| 6e — Now-playing on TFT | ✅ done (Windows) | SMTC reader (`now_playing.rs`) → 128×128 frame with album art + title/artist (`now_playing_render.rs`) → upload loop that repaints on **media changes only** (`now_playing_tft.rs`). Persisted setting, auto-resumes on launch; tray + autostart keep it alive with the window closed. See § 6.9j | USB / 2.4 GHz only — BT can't carry the 4 KB TFT reports. No timer/progress bar — hardware can't tick (§ 6.9j) |
 | 6f — iCloud profile sync | 🧪 beta | `src-tauri/src/icloud_sync.rs` — thin transport: detect `$HOME/Library/Mobile Documents/com~apple~CloudDocs/`, push/pull `ak820pro-modder/automations.json` with last-write-wins by mtime. Tauri commands `icloud_sync_status/_push/_pull`. SyncCard in System view with toggle + manual buttons. App-mount auto-pull, save-hook auto-push. Hermetic unit tests inject the iCloud root so CI without iCloud still passes. | Per-record ID-based merge + custom-LED snapshots + settings sync are 0.7.x follow-ups. |
 
 ### Open visual TODOs
@@ -679,6 +679,57 @@ Host-side workaround (not implemented): use Karabiner-Elements to
 remap consumer HID 233/234/226 to F13/F14/F15, then bind those F
 keys in the Automations tab. That gives the user a "configurable
 knob" without the device cooperating.
+
+### 6.9j Now-Playing on TFT: transport discipline + hard limits
+
+The Now-Playing loop (`src-tauri/src/now_playing_tft.rs`) reads Windows'
+**System Media Transport Controls** (SMTC) — the OS media-session feed
+that Spotify, Chromium/Firefox (YouTube), and every modern player
+publish to. Three non-obvious constraints, in decreasing order of
+"you will break hardware if you forget":
+
+1. **Never open a second Win-mode HID handle for background uploads.**
+   In Win mode, TFT upload and control commands share the one stateful
+   `START…COMMIT…FINISH` feature-report channel. A background upload
+   interleaving with `apply_lighting` on a separate handle wedges the
+   firmware state machine (§ 3b). The loop therefore pushes every frame
+   through the same `ConnState` tokio mutex the Tauri commands use.
+   (Mac mode gets the same treatment even though its TFT interface is
+   separate — a lighting write mid-transfer triggers the firmware's
+   TFT-reset coupling.)
+2. **Re-upload on media changes ONLY — nothing time-based.** The
+   firmware replays its **loading animation on every TFT write**
+   (hardware-observed 2026-07-08); any periodic refresh means a
+   flickering or permanently-loading panel. The change signature
+   therefore contains only media identity (source, title, artist, art
+   hash, play-state) — no playhead, no timer. A progress bar / ticking
+   timer was shipped and then **removed on purpose** (2026-07-08): the
+   panel has no host-independent way to advance it (frame delays cap
+   at 1.275 s, upload bandwidth ≈ playback consumption rate,
+   animations loop), so every "tick" cost a loading blink. Don't
+   re-add time-derived state to the signature. Album art is **frozen
+   per track** in the loop — some sources re-encode the thumbnail on
+   every SMTC read, so raw-byte hashes churn every poll and would
+   otherwise re-trigger uploads once a second.
+   Related transport note: `win.rs::upload_bulk` caps the per-chunk
+   0x5A-ack wait at **150 ms** (the official tool's ~140 ms spacing).
+   The original 1 s deadline made a 9-chunk frame take 9+ s whenever
+   the firmware didn't surface acks in our feature buffer.
+3. **The keyboard cannot do any of this alone.** There is no firmware
+   now-playing screen; the host renders and pushes every frame. "Works
+   with the app closed" is delivered by close-to-tray + autostart
+   (`--hidden`) + single-instance, not by the device. And it's
+   USB / 2.4 GHz only — Bluetooth HID can't carry 4 KB reports, same
+   limitation as the official tool.
+
+When a side-effecting command resets the panel, `restore_tft_quietly`
+notices the loop is running and calls `force_refresh()` instead of
+re-applying a stale `TftMemory` preset — the next tick repaints the
+live card.
+
+Dev tool: `PREVIEW_DIR=… cargo test -p ak820pro-app dump_preview -- --ignored`
+renders the four frame layouts (playing / paused / no-art / idle) to
+PNGs so you can check visual changes without hardware.
 
 ### 6.9 Keymap action-page enum `O` values (mismatch landmine)
 The official enum is:
