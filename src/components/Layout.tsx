@@ -1,6 +1,5 @@
 import { useEffect, useState, type PropsWithChildren, type ReactNode } from "react";
 import { BatteryBar, prettyProduct } from "./ui";
-import { APP_CREDIT, APP_HOMEPAGE } from "../version";
 import { useLayout } from "../data/layouts/use-layout";
 import { Moon, Sun } from "lucide-react";
 import { getTheme, toggleTheme, type Theme } from "../theme";
@@ -109,7 +108,7 @@ export function Layout<T extends string>({
 
         {/* Footer status */}
         <footer className="border-t border-line px-4 py-3.5">
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               <StatusDot connected={!!connection?.connected} />
               <span className="truncate text-xs text-fg-1">
@@ -117,30 +116,16 @@ export function Layout<T extends string>({
                   ? prettyProduct(connection.product)
                   : "Disconnected"}
               </span>
+              {!connection?.connected && onReconnect && (
+                <button
+                  onClick={onReconnect}
+                  className="rounded-sm border border-line bg-surface-elevated/40 px-1.5 py-0.5 text-2xs font-medium text-fg-1 transition hover:border-accent-500/60 hover:bg-accent-glow hover:text-fg-0"
+                >
+                  Reconnect
+                </button>
+              )}
             </div>
-            {!connection?.connected && onReconnect && (
-              <button
-                onClick={onReconnect}
-                className="rounded-sm border border-line bg-surface-elevated/40 px-1.5 py-0.5 text-2xs font-medium text-fg-1 transition hover:border-accent-500/60 hover:bg-accent-glow hover:text-fg-0"
-              >
-                Reconnect
-              </button>
-            )}
-          </div>
-          {connection?.connected && battery && (
-            <BatteryBar level={battery.level} charging={battery.charging} compact />
-          )}
-          <div className="mt-3 flex items-center justify-between gap-2 border-t border-line/60 pt-2.5">
-            <a
-              href={APP_HOMEPAGE}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[10px] leading-tight text-fg-3 transition-colors hover:text-fg-1"
-              title="Open the project on GitHub"
-            >
-              {APP_CREDIT}
-            </a>
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 onClick={toggleTheme}
                 className="flex h-6 w-6 items-center justify-center rounded-sm border border-line bg-surface-base text-fg-2 transition hover:border-accent-500/60 hover:bg-accent-glow hover:text-fg-0"
@@ -156,6 +141,11 @@ export function Layout<T extends string>({
               </span>
             </div>
           </div>
+          {connection?.connected && battery && (
+            <div className="mt-2">
+              <BatteryBar level={battery.level} charging={battery.charging} compact />
+            </div>
+          )}
         </footer>
       </aside>
 
