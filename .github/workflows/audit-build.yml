@@ -1,0 +1,213 @@
+name: AK820 Audit and Windows Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      installer:
+        description: 'Also try to build an NSIS installer (optional)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    name: Dependency audit and source review index
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare reports
+        run: |
+          mkdir -p audit
+          git rev-parse HEAD > audit/source-commit.txt
+          sha256sum Cargo.lock pnpm-lock.yaml > audit/lockfiles.sha256
+          # Review hints only: legitimate code can match, and malicious code can evade these patterns.
+          set +e
+          git grep -nEi 'GetAsyncKeyState|SetWindowsHookEx|WH_KEYBOARD|keylog|RegisterHotKey|autostart|schtasks|CurrentVersion.*Run|std::process|Command::new|powershell|cmd\.exe|https?://|reqwest|fetch\(|WebSocket|TcpStream|UdpSocket|std::fs|shell::|plugin.shell|firmware|bootloader' -- src src-tauri crates package.json Cargo.toml > audit/source-review-hints.txt
+          status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+      - name: JavaScript audit (high and critical findings block build)
+        id: npm_audit
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm audit --audit-level high --json | tee audit/pnpm-audit.json
+      - name: Rust audit (RustSec)
+        id: rust_audit
+        continue-on-error: true
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable install cargo-audit --locked
+          set -o pipefail
+          cargo +stable audit --file Cargo.lock --json | tee audit/cargo-audit.json
+      - name: Upload dependency and review reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-audit-${{ github.sha }}
+          path: audit/
+          if-no-files-found: warn
+      - name: Enforce dependency audit
+        if: always()
+        env:
+          JS_RESULT: ${{ steps.npm_audit.outcome }}
+          RUST_RESULT: ${{ steps.rust_audit.outcome }}
+        run: |
+          echo "pnpm audit: $JS_RESULT; cargo audit: $RUST_RESULT"
+          test "$JS_RESULT" = success && test "$RUST_RESULT" = success
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, javascript-typescript]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare Rust toolchain from repository
+        if: matrix.language == 'rust'
+        run: rustup show
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v4
+        with:
+          output: codeql-results
+          upload: never
+          upload-database: false
+      - name: Save CodeQL SARIF reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeql-${{ matrix.language }}-${{ github.sha }}
+          path: codeql-results/
+          if-no-files-found: warn
+      - name: Block high severity CodeQL findings
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem codeql-results -Recurse -Filter *.sarif -File)
+          if ($files.Count -eq 0) { throw 'No SARIF report: scan not verified.' }
+          $blocked = 0
+          $total = 0
+          $runs = 0
+          foreach ($file in $files) {
+            $report = Get-Content $file.FullName -Raw | ConvertFrom-Json
+            foreach ($run in $report.runs) {
+              $runs++
+              $rules = @{}
+              foreach ($rule in $run.tool.driver.rules) { $rules[$rule.id] = $rule }
+              foreach ($extension in $run.tool.extensions) {
+                foreach ($rule in $extension.rules) { $rules[$rule.id] = $rule }
+              }
+              foreach ($result in $run.results) {
+                if ($null -eq $result) { continue }
+                $total++
+                $rule = $null
+                if ($result.ruleId) { $rule = $rules[$result.ruleId] }
+                $severity = 0.0
+                $raw = $rule.properties.'security-severity'
+                if ($null -ne $raw) {
+                  [void][double]::TryParse([string]$raw, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$severity)
+                }
+                $level = $result.level
+                if (-not $level) { $level = $rule.defaultConfiguration.level }
+                if ($severity -ge 7.0 -or $level -eq 'error') {
+                  $blocked++
+                  Write-Host "Blocking finding: $($result.ruleId) (severity $severity, level $level)"
+                }
+              }
+            }
+          }
+          if ($runs -eq 0) { throw 'No analysis runs in SARIF report.' }
+          "CodeQL findings: $total; blocking: $blocked" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          if ($blocked -gt 0) { throw 'Review CodeQL results before building.' }
+
+  build:
+    name: Windows x64 portable EXE
+    needs: [dependencies, codeql]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Use repository Rust toolchain
+        run: |
+          rustup show
+          cargo --version
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build without installer
+        run: pnpm tauri:build --no-bundle -- --locked
+      - name: Verify and package executable
+        shell: pwsh
+        run: |
+          git diff --exit-code -- Cargo.lock pnpm-lock.yaml
+          if ($LASTEXITCODE -ne 0) { throw 'Lockfiles changed during build.' }
+          $exe = 'target/release/ak820pro-app.exe'
+          if (-not (Test-Path $exe -PathType Leaf)) { throw "Expected executable missing: $exe" }
+          New-Item -ItemType Directory -Force output | Out-Null
+          Copy-Item $exe 'output/AK820-Pro-Modder.exe'
+          git rev-parse HEAD | Set-Content output/source-commit.txt
+          Get-FileHash output/AK820-Pro-Modder.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  AK820-Pro-Modder.exe" } |
+            Set-Content output/SHA256.txt
+          if (Test-Path LICENSE) { Copy-Item LICENSE output/ }
+          Get-AuthenticodeSignature output/AK820-Pro-Modder.exe | Format-List Status,StatusMessage | Out-File output/signature-status.txt
+      - name: Upload portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: AK820-Portable-${{ github.sha }}
+          path: output/
+          if-no-files-found: error
+      - name: Optional NSIS installer
+        if: inputs.installer
+        id: installer
+        continue-on-error: true
+        run: pnpm tauri:build --bundles nsis -- --locked
+      - name: Collect installer and checksum
+        if: inputs.installer && steps.installer.outcome == 'success'
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem target/release/bundle/nsis -Filter '*.exe' -File)
+          if ($files.Count -eq 0) { throw 'No NSIS installer produced.' }
+          New-Item -ItemType Directory -Force installer-output | Out-Null
+          $files | Copy-Item -Destination installer-output
+          Get-ChildItem installer-output -Filter '*.exe' | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content installer-output/SHA256.txt
+          git rev-parse HEAD | Set-Content installer-output/source-commit.txt
+          if (Test-Path LICENSE) { Copy-Item LICENSE installer-output/ }
+      - name: Upload optional installer
+        if: inputs.installer && steps.installer.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: AK820-Installer-${{ github.sha }}
+          path: installer-output/
+          if-no-files-found: error
+      - name: Report installer failure
+        if: inputs.installer && steps.installer.outcome == 'failure'
+        run: |
+          'NSIS packaging failed. The portable EXE was uploaded earlier.' | Out-File $env:GITHUB_STEP_SUMMARY -Append
