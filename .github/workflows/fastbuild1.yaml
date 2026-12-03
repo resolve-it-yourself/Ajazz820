@@ -1,0 +1,138 @@
+name: AK820 Fast Diagnostic Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ak820-fast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependencies:
+    name: Dependency audit (independent of test build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Record audited inputs
+        run: |
+          mkdir -p audit
+          git rev-parse HEAD > audit/source-commit.txt
+          sha256sum Cargo.lock pnpm-lock.yaml package.json > audit/lockfiles.sha256
+      - name: Install precompiled cargo-audit
+        id: audit_setup
+        continue-on-error: true
+        uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: cargo-audit
+          fallback: none
+      - name: JavaScript audit
+        id: js_audit
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          pnpm audit --audit-level high --json | tee audit/pnpm-audit.json
+      - name: Rust audit
+        id: rust_audit
+        if: steps.audit_setup.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo audit --file Cargo.lock --json | tee audit/cargo-audit.json
+      - name: Record audit status
+        if: always()
+        env:
+          SETUP_RESULT: ${{ steps.audit_setup.outcome }}
+          JS_RESULT: ${{ steps.js_audit.outcome }}
+          RUST_RESULT: ${{ steps.rust_audit.outcome }}
+        run: |
+          mkdir -p audit
+          printf 'cargo-audit setup: %s\nJavaScript audit: %s\nRust audit: %s\n' "$SETUP_RESULT" "$JS_RESULT" "$RUST_RESULT" | tee audit/status.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dependency-audit-${{ github.sha }}
+          path: audit/
+          if-no-files-found: warn
+      - name: Flag failed or incomplete security checks
+        if: always()
+        env:
+          JS_RESULT: ${{ steps.js_audit.outcome }}
+          RUST_RESULT: ${{ steps.rust_audit.outcome }}
+        run: |
+          test "$JS_RESULT" = success && test "$RUST_RESULT" = success
+
+  build:
+    name: Windows x64 diagnostic EXE (not security-approved)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Prepare repository Rust toolchain
+        run: |
+          rustup show
+          cargo --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ak820-fast-release
+          cache-on-failure: 'true'
+          cache-bin: 'false'
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build portable EXE without installer
+        run: pnpm tauri:build --no-bundle -- --locked
+      - name: Package diagnostic build
+        shell: pwsh
+        run: |
+          git diff --exit-code -- Cargo.lock pnpm-lock.yaml package.json
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency inputs changed during build.' }
+          $exe = 'target/release/ak820pro-app.exe'
+          if (-not (Test-Path $exe -PathType Leaf)) { throw "Expected executable missing: $exe" }
+          New-Item -ItemType Directory -Force output | Out-Null
+          Copy-Item $exe 'output/AK820-Pro-Modder.exe'
+          git rev-parse HEAD | Set-Content output/source-commit.txt
+          Get-FileHash output/AK820-Pro-Modder.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  AK820-Pro-Modder.exe" } |
+            Set-Content output/SHA256.txt
+          Get-FileHash Cargo.lock,pnpm-lock.yaml,package.json -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content output/dependency-inputs.sha256
+          Copy-Item LICENSE output/
+          @'
+          DIAGNOSTIC BUILD ONLY. NOT SECURITY-APPROVED.
+          The independent dependency audit may have failed or may be incomplete.
+          Existing lockfiles are unchanged; known vulnerabilities may remain.
+          CodeQL and full source review are not run by this workflow.
+          Review audit results and the exact source commit before execution.
+          Scan the executable, then test in an isolated environment first.
+          Release LTO is disabled and codegen units increased for faster builds.
+          '@ | Set-Content output/READ-ME-FIRST.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AK820-DIAGNOSTIC-NOT-SECURITY-APPROVED-${{ github.sha }}
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
